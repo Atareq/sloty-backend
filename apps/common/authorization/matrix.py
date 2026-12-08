@@ -35,6 +35,16 @@ _BOOKING_VIEWSET_ACTIONS = {
     "cancellation_preview",
 }
 
+# Owner/Admin only: accept or reject a player's deposit proof (never STAFF).
+_PLAYER_BOOKING_REVIEW_ACTIONS = {"accept_payment_proof", "reject_payment_proof"}
+_COURT_PAYMENT_METHOD_WRITE_ACTIONS = {
+    "list",
+    "retrieve",
+    "create",
+    "partial_update",
+    "destroy",
+}
+
 ROLE_PERMISSIONS: Dict[str, Dict[str, Set[str]]] = {
     Role.ADMIN: {
         "ClubViewSet": {
@@ -62,7 +72,10 @@ ROLE_PERMISSIONS: Dict[str, Dict[str, Set[str]]] = {
             "destroy",
         },
         "CourtImageViewSet": {"list", "retrieve", "create", "destroy", "reorder"},
-        "BookingViewSet": _BOOKING_VIEWSET_ACTIONS | {"update", "destroy"},
+        "CourtPaymentMethodViewSet": _COURT_PAYMENT_METHOD_WRITE_ACTIONS,
+        "BookingViewSet": _BOOKING_VIEWSET_ACTIONS
+        | _PLAYER_BOOKING_REVIEW_ACTIONS
+        | {"update", "destroy"},
         "BookingAttemptViewSet": {"list", "retrieve", "dismiss"},
         "TransactionViewSet": {"list", "retrieve", "create", "cancel"},
         "TransactionAttemptViewSet": {"list", "retrieve", "dismiss"},
@@ -107,7 +120,8 @@ ROLE_PERMISSIONS: Dict[str, Dict[str, Set[str]]] = {
             "destroy",
         },
         "CourtImageViewSet": {"list", "retrieve", "create", "destroy", "reorder"},
-        "BookingViewSet": set(_BOOKING_VIEWSET_ACTIONS),
+        "CourtPaymentMethodViewSet": _COURT_PAYMENT_METHOD_WRITE_ACTIONS,
+        "BookingViewSet": _BOOKING_VIEWSET_ACTIONS | _PLAYER_BOOKING_REVIEW_ACTIONS,
         "BookingAttemptViewSet": {"list", "retrieve", "dismiss"},
         "TransactionViewSet": {"list", "retrieve", "create", "cancel"},
         "TransactionAttemptViewSet": {"list", "retrieve", "dismiss"},
@@ -145,6 +159,7 @@ ROLE_PERMISSIONS: Dict[str, Dict[str, Set[str]]] = {
         "CourtViewSet": {"list", "retrieve"},
         "CourtWeeklyWorkingHoursViewSet": {"list", "retrieve"},
         "CourtImageViewSet": {"list", "retrieve"},
+        "CourtPaymentMethodViewSet": {"list", "retrieve"},
         "BookingViewSet": set(_BOOKING_VIEWSET_ACTIONS),
         "BookingAttemptViewSet": {"list", "retrieve", "dismiss"},
         "TransactionViewSet": {"list", "retrieve", "create", "cancel"},
@@ -154,7 +169,10 @@ ROLE_PERMISSIONS: Dict[str, Dict[str, Set[str]]] = {
         "PlayerProfileViewSet": {"list", "retrieve", "create"},
         "ClubPlayerViewSet": {"list", "retrieve", "create"},
     },
-    Role.PLAYER: {},
+    # Players have no club membership: only their own player-booking requests.
+    Role.PLAYER: {
+        "PlayerBookingRequestViewSet": {"list", "retrieve", "create"},
+    },
 }
 
 

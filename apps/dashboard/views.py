@@ -167,14 +167,17 @@ class PublicCourtSearchAPIView(GenericAPIView):
         responses=PublicCourtDiscoveryItemSerializer(many=True),
         description=(
             "Paginated active public Courts filtered by an optional Court, date, "
-            "and exact available slot starts."
+            "exact available slot starts, and online player booking."
         ),
     )
     def get(self, request, *args, **kwargs):
         query_serializer = self.query_serializer_class(data=request.query_params)
         query_serializer.is_valid(raise_exception=True)
         query = query_serializer.validated_data
-        courts = public_courts_queryset(court_id=query.get("court_id"))
+        courts = public_courts_queryset(
+            court_id=query.get("court_id"),
+            player_booking_only=query.get("player_booking", False),
+        )
 
         if query.get("date"):
             results = public_courts_matching_availability(

@@ -356,6 +356,156 @@ class CourtAPITests(CourtAPITestCase):
         court.refresh_from_db()
         self.assertIsNone(court.phone_number)
 
+    def test_owner_can_switch_player_booking_on_and_off(self):
+        court = self.create_court(self.club, "Player Booking Court")
+        self.client.force_authenticate(user=self.owner)
+        self.assertFalse(court.player_booking_enabled)
+
+        on_response = self.client.patch(
+            self.court_detail_url(self.club, court),
+            {"player_booking_enabled": True},
+            format="json",
+        )
+
+        self.assertEqual(on_response.status_code, status.HTTP_200_OK)
+        self.assertTrue(on_response.data["player_booking_enabled"])
+        court.refresh_from_db()
+        self.assertTrue(court.player_booking_enabled)
+
+        off_response = self.client.patch(
+            self.court_detail_url(self.club, court),
+            {"player_booking_enabled": False},
+            format="json",
+        )
+
+        self.assertEqual(off_response.status_code, status.HTTP_200_OK)
+        court.refresh_from_db()
+        self.assertFalse(court.player_booking_enabled)
+
+    def test_staff_cannot_switch_player_booking(self):
+        court = self.create_court(self.club, "Staff Player Booking Court")
+        grant_staff_court(self.staff, court)
+        self.client.force_authenticate(user=self.staff)
+
+        response = self.client.patch(
+            self.court_detail_url(self.club, court),
+            {"player_booking_enabled": True},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        court.refresh_from_db()
+        self.assertFalse(court.player_booking_enabled)
+
+    def test_court_retrieve_and_list_expose_player_booking_switch(self):
+        court = self.create_court(
+            self.club, "Switch Court", player_booking_enabled=True
+        )
+        grant_staff_court(self.staff, court)
+        self.client.force_authenticate(user=self.staff)
+
+        detail_response = self.client.get(self.court_detail_url(self.club, court))
+        list_response = self.client.get(self.court_list_url(self.club))
+
+        self.assertTrue(detail_response.data["player_booking_enabled"])
+        self.assertTrue(list_response.data["results"][0]["player_booking_enabled"])
+
+    def test_owner_can_update_players_count_and_it_is_exposed(self):
+        court = self.create_court(self.club, "Players Court")
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.patch(
+            self.court_detail_url(self.club, court),
+            {"players_count": 12},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["players_count"], 12)
+        court.refresh_from_db()
+        self.assertEqual(court.players_count, 12)
+        list_response = self.client.get(self.court_list_url(self.club))
+        self.assertEqual(list_response.data["results"][0]["players_count"], 12)
+
+    def test_players_count_must_be_between_1_and_100(self):
+        court = self.create_court(self.club, "Players Range Court")
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.patch(
+            self.court_detail_url(self.club, court),
+            {"players_count": 0},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        court.refresh_from_db()
+        self.assertEqual(court.players_count, 10)
+
+    def test_owner_sets_grass_type_and_it_is_exposed(self):
+        court = self.create_court(self.club, "Grass Court")
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.patch(
+            self.court_detail_url(self.club, court),
+            {"surface_type": "NATURAL_GRASS"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["surface_type"], "NATURAL_GRASS")
+        court.refresh_from_db()
+        self.assertEqual(court.surface_type, "NATURAL_GRASS")
+        list_response = self.client.get(self.court_list_url(self.club))
+        self.assertEqual(
+            list_response.data["results"][0]["surface_type"], "NATURAL_GRASS"
+        )
+
+        cleared = self.client.patch(
+            self.court_detail_url(self.club, court),
+            {"surface_type": ""},
+            format="json",
+        )
+        self.assertEqual(cleared.status_code, status.HTTP_200_OK)
+        self.assertEqual(cleared.data["surface_type"], "")
+
+    def test_owner_writes_the_court_description(self):
+        court = self.create_court(self.club, "Described Court")
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.patch(
+            self.court_detail_url(self.club, court),
+            {"description": "ملعب مغطى وفيه إضاءة ليلية"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        self.assertEqual(response.data["description"], "ملعب مغطى وفيه إضاءة ليلية")
+        self.assertNotIn("notes", response.data)
+        court.refresh_from_db()
+        self.assertEqual(court.description, "ملعب مغطى وفيه إضاءة ليلية")
+
+        cleared = self.client.patch(
+            self.court_detail_url(self.club, court),
+            {"description": ""},
+            format="json",
+        )
+        self.assertEqual(cleared.status_code, status.HTTP_200_OK)
+        self.assertEqual(cleared.data["description"], "")
+
+    def test_grass_type_rejects_unknown_values(self):
+        court = self.create_court(self.club, "Bad Grass Court")
+        self.client.force_authenticate(user=self.owner)
+
+        response = self.client.patch(
+            self.court_detail_url(self.club, court),
+            {"surface_type": "CLAY"},
+            format="json",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        court.refresh_from_db()
+        self.assertEqual(court.surface_type, "")
+
     def test_staff_can_retrieve_only_assigned_court(self):
         assigned_court = self.create_court(self.club, "Assigned Detail Court")
         other_court = self.create_court(self.club, "Other Detail Court")

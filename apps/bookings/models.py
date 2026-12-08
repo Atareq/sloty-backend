@@ -25,6 +25,9 @@ class Booking(SlotyTimeStampedModel):
     class Source(models.TextChoices):
         MANUAL = "MANUAL", _("Manual")
         RECURRING = "RECURRING", _("Recurring")
+        # Created by a logged-in player from the public schedule. Its HOLD never
+        # expires on its own; only Owner/Admin accept or reject it.
+        PLAYER = "PLAYER", _("Player")
 
     # For identifying whether the last status change was driven by a profile or system
     class LastStatusActorType(models.TextChoices):
@@ -429,3 +432,69 @@ class BookingAttempt(SlotyCreatedModel):
                 )
         if errors:
             raise ValidationError(errors)
+
+
+class BookingPaymentProof(SlotyTimeStampedModel):
+    """
+    The player's deposit transfer evidence for a ``Booking.Source.PLAYER`` HOLD.
+
+    - ``payment_method`` points at an immutable ``CourtPaymentMethod`` row, so it
+      always shows the exact number the player sent money to.
+    - ``deposit_amount`` snapshots ``Court.minimum_deposit`` at request time.
+    - The receipt is ONE private R2 object (``R2_BUCKET_PAYMENT_PROOF``), read
+      only through short-lived presigned URLs.
+    - The decision happens once: ``review_status`` + ``terminated_by``; the
+      decision time is ``modified``. Rejection reason = ``Booking.termination_reason``;
+      the accepted deposit = the booking's Transaction created by ``terminated_by``.
+    """
+
+    class ReviewStatus(models.TextChoices):
+        PENDING = "PENDING", _("Pending")
+        ACCEPTED = "ACCEPTED", _("Accepted")
+        REJECTED = "REJECTED", _("Rejected")
+
+    booking = models.OneToOneField(
+        Booking,
+        on_delete=models.PROTECT,
+        related_name="payment_proof",
+    )
+    payment_method = models.ForeignKey(
+        "courts.CourtPaymentMethod",
+        on_delete=models.PROTECT,
+        related_name="payment_proofs",
+    )
+    deposit_amount = models.DecimalField(
+        max_digits=10,
+        decimal_places=2,
+        validators=[MinValueValidator(Decimal("0.01"))],
+    )
+    sender_phone = PhoneNumberField()
+    receipt_key = models.CharField(max_length=512, unique=True)
+    review_status = models.CharField(
+        max_length=16,
+        choices=ReviewStatus.choices,
+        default=ReviewStatus.PENDING,
+        db_index=True,
+    )
+    terminated_by = models.ForeignKey(
+        "profiles.Profile",
+        blank=True,
+        null=True,
+        on_delete=models.SET_NULL,
+        related_name="terminated_payment_proofs",
+    )
+
+    class Meta:
+        constraints = [
+            models.CheckConstraint(
+                check=~Q(review_status="PENDING") | Q(terminated_by__isnull=True),
+                name="payment_proof_pending_has_no_terminator",
+            ),
+            models.CheckConstraint(
+                check=Q(deposit_amount__gt=0),
+                name="payment_proof_deposit_amount_positive",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"PaymentProof(booking={self.booking_id}, {self.review_status})"

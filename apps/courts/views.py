@@ -19,7 +19,7 @@ from apps.common.authorization.permissions import SlotyBasePermission
 from apps.common.authorization.scopes import ResourceScope
 from apps.common.exceptions import SlotyAPIException
 from apps.courts.authorization import can_manage_working_hours
-from apps.courts.models import Court, CourtImage, CourtWorkingHour
+from apps.courts.models import Court, CourtImage, CourtPaymentMethod, CourtWorkingHour
 from apps.courts.serializers import (
     CourtCreateSerializer,
     CourtDetailSerializer,
@@ -27,17 +27,23 @@ from apps.courts.serializers import (
     CourtImageSerializer,
     CourtImageUploadSerializer,
     CourtListSerializer,
+    CourtPaymentMethodCreateSerializer,
+    CourtPaymentMethodSerializer,
+    CourtPaymentMethodUpdateSerializer,
     CourtUpdateSerializer,
     CourtWeeklyWorkingHoursSerializer,
     CourtWorkingHourSerializer,
 )
 from apps.courts.services import (
     create_court_image,
+    create_court_payment_method,
     delete_court_image,
+    delete_court_payment_method,
     pricing_configured_for_court,
     reorder_court_images,
     replace_weekly_working_hours,
     serialize_weekly_working_hours,
+    set_court_payment_method_active,
 )
 
 
@@ -314,3 +320,69 @@ class CourtImageViewSet(SlotyScopedResourceMixin, GenericViewSet):
             image_ids=serializer.validated_data["image_ids"],
         )
         return Response(CourtImageSerializer(reordered, many=True).data)
+
+
+@extend_schema_view(
+    list=extend_schema(tags=["Courts"], responses=CourtPaymentMethodSerializer),
+    create=extend_schema(
+        tags=["Courts"],
+        request=CourtPaymentMethodCreateSerializer,
+        responses=CourtPaymentMethodSerializer,
+        description=(
+            "Add the court's active InstaPay or Vodafone Cash receiving account. "
+            "An existing active method of the same type is replaced."
+        ),
+    ),
+    partial_update=extend_schema(
+        tags=["Courts"],
+        request=CourtPaymentMethodUpdateSerializer,
+        responses=CourtPaymentMethodSerializer,
+    ),
+    destroy=extend_schema(tags=["Courts"], responses={204: None}),
+)
+class CourtPaymentMethodViewSet(SlotyScopedResourceMixin, GenericViewSet):
+    """Court receiving accounts for player deposits (Admin/Owner write, Staff read)."""
+
+    authorization_model = Court
+    authorization_scope = ResourceScope.COURT
+    permission_classes = (SlotyBasePermission,)
+    pagination_class = None
+    http_method_names = ("get", "post", "patch", "delete", "head", "options")
+
+    def get_court(self):
+        return get_object_or_404(self.get_queryset(), pk=self.kwargs["court_id"])
+
+    def get_payment_method(self, court):
+        return get_object_or_404(
+            CourtPaymentMethod.objects.filter(court=court),
+            pk=self.kwargs["payment_method_id"],
+        )
+
+    def list(self, request, *args, **kwargs):
+        court = self.get_court()
+        methods = CourtPaymentMethod.objects.filter(court=court)
+        return Response(CourtPaymentMethodSerializer(methods, many=True).data)
+
+    def create(self, request, *args, **kwargs):
+        court = self.get_court()
+        serializer = CourtPaymentMethodCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        method = create_court_payment_method(court=court, **serializer.validated_data)
+        return Response(
+            CourtPaymentMethodSerializer(method).data, status=status.HTTP_201_CREATED
+        )
+
+    def partial_update(self, request, *args, **kwargs):
+        court = self.get_court()
+        serializer = CourtPaymentMethodUpdateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        method = set_court_payment_method_active(
+            payment_method=self.get_payment_method(court),
+            is_active=serializer.validated_data["is_active"],
+        )
+        return Response(CourtPaymentMethodSerializer(method).data)
+
+    def destroy(self, request, *args, **kwargs):
+        court = self.get_court()
+        delete_court_payment_method(payment_method=self.get_payment_method(court))
+        return Response(status=status.HTTP_204_NO_CONTENT)

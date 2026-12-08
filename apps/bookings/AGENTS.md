@@ -260,3 +260,13 @@ OpenAPI schema is served at `/api/v1/schema/`.
   - `test_booking_attempt_model.py`: Idempotency, attempt persistence, and dismissal.
   - `test_egypt_timezone_boundaries.py`: Local Cairo timezone and midnight handling.
   - `test_booking_player_identity.py`: exact-name identity, required `club_player`, historical `club_player_id`, recurrence copy, walk-in create, PATCH does not mutate ClubPlayer, idempotency.
+
+## Player Self-Booking
+
+- `Booking.Source.PLAYER` is created only by `create_player_booking_request()` (staff create rejects `source=PLAYER`). `created_by` is the player's `PlayerProfile`; the customer phone is always the account phone.
+- `BookingPaymentProof` (one per player booking): immutable `CourtPaymentMethod` FK (no snapshots), `deposit_amount` snapshot, required `sender_phone`, one private `receipt_key`, `review_status` (`PENDING/ACCEPTED/REJECTED`) and `terminated_by` (Owner/Admin). Decision time = `modified`; rejection reason = `Booking.termination_reason`; the accepted deposit = the booking's Transaction.
+- Upload order mirrors `create_court_image`: validate → idempotency (per player; another player's `client_request_id` → `BOOKING_CLIENT_REQUEST_MISMATCH`) → process → private upload → atomic Booking + proof → delete the object on failure. Players request exactly one future slot.
+- "Pending" is defined by the proof (`review_status = PENDING`), never by `status=HOLD` alone. A pending player HOLD has no deadline, keeps occupying its slot (`logically_expired_hold_q` excludes it), is skipped by `expire_hold_bookings`, and `ensure_booking_not_pending_player_review()` blocks lifecycle actions, PATCH and transaction create (`PLAYER_BOOKING_REVIEW_REQUIRED`).
+- Owner/Admin only (`_PLAYER_BOOKING_REVIEW_ACTIONS` in the matrix): `accept_player_payment_proof` records the deposit with `create_booking_transaction(..., allow_pending_player_review=True, created_by=<reviewer>)` (InstaPay → BANK_TRANSFER, Vodafone Cash → DIGITAL_WALLET); `reject_player_payment_proof` cancels without refund logic. Both write audit rows with `metadata.event`.
+- Slot payloads, list, and detail expose `payment_review_status`; detail exposes `payment_proof` with a presigned `receipt_url`.
+- Proof retention is owned by an R2 lifecycle rule on the `payment-proofs/` prefix, not by code: the app deletes a proof object only when request creation fails. After the rule expires an object, the `BookingPaymentProof` row and its `receipt_key` stay, and `receipt_url` still signs but the object returns 404.

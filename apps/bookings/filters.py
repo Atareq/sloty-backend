@@ -12,11 +12,18 @@ from apps.bookings.models import Booking, BookingAttempt
 
 
 def logically_expired_hold_q(*, now=None):
-    """Match stored HOLD snapshots that are expired or have no deadline."""
+    """Match stored HOLD snapshots that are expired or have no deadline.
+
+    A player's HOLD (source PLAYER) has no deadline on purpose: it waits for the
+    Owner/Admin decision and keeps occupying its slot. If an accepted player
+    booking later falls back to HOLD it gets a real deadline and expires
+    normally.
+    """
     now = now or timezone.now()
-    return Q(
-        status=Booking.Status.HOLD,
-    ) & (Q(hold_expires_at__isnull=True) | Q(hold_expires_at__lte=now))
+    return Q(status=Booking.Status.HOLD) & (
+        (Q(hold_expires_at__isnull=True) & ~Q(source=Booking.Source.PLAYER))
+        | Q(hold_expires_at__lte=now)
+    )
 
 
 def exclude_logically_expired_holds(queryset, *, now=None):

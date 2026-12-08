@@ -40,9 +40,14 @@ class BookingAdmin(admin.ModelAdmin):
             not change or form.initial.get("status") != Booking.Status.HOLD
         )
         missing_deadline = (
-            obj.status == Booking.Status.HOLD and obj.hold_expires_at is None
+            obj.status == Booking.Status.HOLD
+            and obj.hold_expires_at is None
+            # A pending player request intentionally has no deadline.
+            and obj.source != Booking.Source.PLAYER
         )
         super().save_model(request, obj, form, change)
+        if obj.source == Booking.Source.PLAYER:
+            starts_hold = False
         if starts_hold or missing_deadline:
             from_time = obj.created if not change else timezone.now()
             obj.hold_expires_at = hold_expiry_deadline(obj.court, from_time=from_time)

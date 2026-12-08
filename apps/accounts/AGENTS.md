@@ -110,5 +110,15 @@ Use `select_related("profile")`, not a plural profile prefetch.
 and creates only the local `testing` club. The default hierarchy is
 `AdminProfile` → `OwnerProfile` → `StaffProfile`, with creator provenance on
 the Profile rows. The testing club's courts, bookings, transactions,
-settlements, and audit logs receive explicit Profile actors. The command
-remains idempotent across reruns.
+settlements, and audit logs receive explicit Profile actors. The Club has a
+phone number; the main court (خماسي, artificial grass, public description) has
+player booking on with InstaPay and Vodafone Cash receiving numbers; the
+secondary court (سباعي, natural grass) keeps player booking off. A signed-up
+demo player (`+201044444441`) is linked to its `PlayerProfile`. All demo
+accounts use password `123`. The command remains idempotent across reruns.
+
+## Player Sign-up
+
+- `User.email` is optional (`blank=True`, `REQUIRED_FIELDS = []`); phone is the only login identity.
+- `POST /api/v1/auth/player/register/` (anonymous, ignores stale Bearer tokens): `phone_number`, `password` (≥ 6 characters, `PASSWORD_TOO_SHORT`), `full_name`. Creates the `User`, links the existing or new `PlayerProfile` for that phone (`link_player_to_user`), sets the player's own `full_name`, and returns `{access, refresh}`. A phone that already has a User returns `PHONE_ALREADY_REGISTERED` (409). No OTP: `PlayerProfile.verified` stays false.
+- `/me` returns `player: {full_name, phone_number}` for PLAYER accounts, else null. Login/refresh are unchanged.

@@ -325,3 +325,57 @@ msgstr "غير معروف"
 
 #~ msgid "You cannot settle your own transactions."
 #~ msgstr "لا يمكنك تسوية معاملاتك بنفسك."
+
+msgid "Password must be at least 6 characters."
+msgstr "كلمة المرور لازم تكون ٦ حروف أو أرقام على الأقل."
+
+msgid "Name is required."
+msgstr "الاسم مطلوب."
+
+msgid "This phone number already has an account."
+msgstr "الرقم ده عليه حساب بالفعل. سجّل دخول بيه."
+
+msgid "Receiver name is required."
+msgstr "اسم المستلم مطلوب."
+
+msgid "A payment link is only supported for InstaPay."
+msgstr "رابط الدفع متاح لـ InstaPay بس."
+
+msgid "The payment link must start with https://."
+msgstr "رابط الدفع لازم يبدأ بـ https://"
+
+msgid "This player booking is waiting for the court manager's decision. Accept or reject the payment proof first."
+msgstr "طلب اللاعب ده مستني قرار مدير الملعب. اقبل أو ارفض التحويل الأول."
+
+msgid "This payment proof was already reviewed."
+msgstr "التحويل ده اتراجع قبل كده."
+
+msgid "This court does not accept player bookings."
+msgstr "الملعب ده مش بيستقبل حجز من اللاعبين دلوقتي."
+
+msgid "This payment method is no longer available for this court."
+msgstr "طريقة الدفع دي مبقتش متاحة للملعب ده. اختار طريقة تانية."
+
+msgid "This time has already started."
+msgstr "الميعاد ده بدأ خلاص. اختار ميعاد تاني."
+
+msgid "Players can request one slot at a time."
+msgstr "تقدر تطلب ميعاد واحد بس في المرة."
+
+msgid "This request id was already used for another booking."
+msgstr "الطلب ده اتبعت قبل كده لحجز تاني."
+
+msgid "This booking has no payment proof."
+msgstr "الحجز ده مفيهوش إثبات تحويل."
+
+msgid "This booking can no longer be changed."
+msgstr "الحجز ده مينفعش يتغير دلوقتي."
+
+msgid "A reason is required."
+msgstr "اكتب السبب."
+
+msgid "Player bookings are created by players only."
+msgstr "حجوزات اللاعبين بتتعمل من اللاعبين بس."
+
+msgid "Image storage is temporarily unavailable."
+msgstr "رفع الصور واقف مؤقتًا. جرّب تاني بعد شوية."

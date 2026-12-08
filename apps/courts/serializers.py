@@ -6,6 +6,7 @@ from rest_framework import serializers
 from apps.courts.models import (
     Court,
     CourtImage,
+    CourtPaymentMethod,
     CourtWorkingHour,
     CourtWorkingHourPricePeriod,
 )
@@ -174,10 +175,13 @@ class CourtListSerializer(serializers.ModelSerializer):
             "name",
             "phone_number",
             "sport_type",
+            "players_count",
+            "surface_type",
             "slot_duration_minutes",
             "is_active",
             "requires_digital_payment_reference",
             "minimum_deposit",
+            "player_booking_enabled",
             "internal_hold_expiry_hours",
             "cancellation_refund_notice_days",
             "pricing_configured",
@@ -215,16 +219,19 @@ class CourtDetailSerializer(serializers.ModelSerializer):
             "name",
             "phone_number",
             "sport_type",
+            "players_count",
+            "surface_type",
             "slot_duration_minutes",
             "is_active",
             "requires_digital_payment_reference",
             "minimum_deposit",
+            "player_booking_enabled",
             "internal_hold_expiry_hours",
             "cancellation_refund_notice_days",
             "pricing_configured",
             "minimum_slot_price",
             "maximum_slot_price",
-            "notes",
+            "description",
             "created_by",
             "created",
             "modified",
@@ -255,13 +262,16 @@ class CourtCreateSerializer(serializers.ModelSerializer):
             "name",
             "phone_number",
             "sport_type",
+            "players_count",
+            "surface_type",
             "slot_duration_minutes",
             "is_active",
             "requires_digital_payment_reference",
             "minimum_deposit",
+            "player_booking_enabled",
             "internal_hold_expiry_hours",
             "cancellation_refund_notice_days",
-            "notes",
+            "description",
         )
         read_only_fields = ("id",)
 
@@ -294,13 +304,16 @@ class CourtUpdateSerializer(serializers.ModelSerializer):
             "name",
             "phone_number",
             "sport_type",
+            "players_count",
+            "surface_type",
             "slot_duration_minutes",
             "is_active",
             "requires_digital_payment_reference",
             "minimum_deposit",
+            "player_booking_enabled",
             "internal_hold_expiry_hours",
             "cancellation_refund_notice_days",
-            "notes",
+            "description",
         )
 
     def validate(self, attrs):
@@ -332,3 +345,62 @@ class CourtUpdateSerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance):
         return CourtDetailSerializer(instance, context=self.context).data
+
+
+class CourtPaymentMethodSerializer(serializers.ModelSerializer):
+    receiver_number = PhoneNumberField(read_only=True)
+
+    class Meta:
+        model = CourtPaymentMethod
+        fields = (
+            "id",
+            "method_type",
+            "receiver_number",
+            "receiver_name",
+            "payment_link",
+            "is_active",
+            "created",
+        )
+        read_only_fields = fields
+
+
+class CourtPaymentMethodCreateSerializer(serializers.Serializer):
+    """Create (or replace) the court's active method of this type."""
+
+    method_type = serializers.ChoiceField(choices=CourtPaymentMethod.MethodType.choices)
+    receiver_number = PhoneNumberField()
+    receiver_name = serializers.CharField(max_length=120)
+    payment_link = serializers.URLField(required=False, allow_blank=True, default="")
+
+    def validate_receiver_name(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError(
+                _("Receiver name is required."), code="required"
+            )
+        return value
+
+    def validate(self, attrs):
+        payment_link = attrs.get("payment_link", "")
+        if payment_link:
+            if attrs["method_type"] != CourtPaymentMethod.MethodType.INSTAPAY:
+                raise serializers.ValidationError(
+                    {
+                        "payment_link": [
+                            _("A payment link is only supported for InstaPay.")
+                        ]
+                    },
+                    code="PAYMENT_LINK_INSTAPAY_ONLY",
+                )
+            if not payment_link.lower().startswith("https://"):
+                raise serializers.ValidationError(
+                    {"payment_link": [_("The payment link must start with https://.")]},
+                    code="PAYMENT_LINK_HTTPS_REQUIRED",
+                )
+        return attrs
+
+
+class CourtPaymentMethodUpdateSerializer(serializers.Serializer):
+    """Payment-method rows are immutable except ``is_active``."""
+
+    is_active = serializers.BooleanField()

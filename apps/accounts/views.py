@@ -4,7 +4,7 @@ from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework import status
 from rest_framework.generics import RetrieveAPIView
 from rest_framework.mixins import ListModelMixin, RetrieveModelMixin, UpdateModelMixin
-from rest_framework.permissions import IsAuthenticated
+from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework.viewsets import GenericViewSet
@@ -15,8 +15,10 @@ from apps.accounts.models import User
 from apps.accounts.permissions import CanAccessUsers
 from apps.accounts.serializers import (
     PasswordChangeSerializer,
+    PlayerRegistrationSerializer,
     SlotyTokenObtainPairSerializer,
     SlotyTokenRefreshSerializer,
+    TokenPairSerializer,
     UserListSerializer,
     UserMeSerializer,
     UserUpdateSerializer,
@@ -47,15 +49,37 @@ class PasswordChangeAPIView(APIView):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+@extend_schema(
+    tags=["Accounts"],
+    request=PlayerRegistrationSerializer,
+    responses={201: TokenPairSerializer},
+    description=(
+        "Player self sign-up with phone + password + name. Links the new account "
+        "to the existing PlayerProfile for that phone (or creates it) and returns "
+        "a JWT pair, so the player is logged in immediately."
+    ),
+)
+class PlayerRegistrationAPIView(APIView):
+    permission_classes = (AllowAny,)
+    # Ignore any stale Bearer token: sign-up is always anonymous.
+    authentication_classes = ()
+
+    def post(self, request, *args, **kwargs):
+        serializer = PlayerRegistrationSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+
 @extend_schema(tags=["Accounts"], responses=UserMeSerializer)
 class MeAPIView(RetrieveAPIView):
     permission_classes = (IsAuthenticated,)
     serializer_class = UserMeSerializer
 
     def get_object(self):
-        return User.objects.select_related("profile__created_by__user").get(
-            pk=self.request.user.pk
-        )
+        return User.objects.select_related(
+            "profile__created_by__user", "profile__player_profile"
+        ).get(pk=self.request.user.pk)
 
 
 @extend_schema_view(

@@ -28,7 +28,7 @@
   - Availability uses the stored HOLD deadline as booking overlap does: a HOLD blocks a slot only while `hold_expires_at > now`.
   - Calendar items and court-utilization occupancy use the same helper (`exclude_logically_expired_holds`). Dashboard summary `hold_bookings` still counts persisted `HOLD` rows, including those not yet cleaned up.
 - **Schedule boundaries**: Availability and court-utilization resolve working hours through `apps.courts.pricing.working_hour_datetime_bounds()`, using timezone-aware half-open `[start, end)` intervals. Adjacent pricing periods do not duplicate a slot; cross-midnight periods retain their next-day end.
-- **Public Court Discovery**: `GET /public/courts/` and `/public/courts/search/` are anonymous, paginated public read models. They include only active Club/Court rows and expose public identity, Arabic location names, address, and the first ordered Court image URL. Date searches reuse `build_court_availability_payload()` with batched weekday/pricing and blocking-booking reads; requested `HH:MM` values match exact available slot starts, never a separately implemented availability rule.
+- **Public Court Discovery**: `GET /public/courts/` and `/public/courts/search/` are anonymous, paginated public read models. They include only active Club/Court rows and expose public identity, Arabic location names, address, the first ordered Court image URL, `surface_type`, `players_count`, and `accepts_player_booking` (same rule as the Public Schedule `player_booking`: switch on, deposit > 0, active payment method; annotated with one `Exists` subquery, never a per-court query). `/public/courts/search/?player_booking=true` keeps only those Courts and combines with `court_id`, `date` and `times`; the rule's queryset form is `courts_accepting_player_bookings()` in `apps/courts/services.py`, next to `court_accepts_player_bookings()`. Date searches reuse `build_court_availability_payload()` with batched weekday/pricing and blocking-booking reads; requested `HH:MM` values match exact available slot starts, never a separately implemented availability rule.
 
 ## Service Layer
 
@@ -44,7 +44,7 @@
 ## API Boundaries & Key Invariants
 
 - `/api/v1/clubs/{club_slug}/courts/{court_id}/availability/`: Authenticated court slot availability.
-- `/api/v1/public/clubs/{club_slug}/courts/{court_id}/availability/`: Sanitized public availability.
+- `/api/v1/public/clubs/{club_slug}/courts/{court_id}/availability/`: Sanitized public availability. Slot `availability` is `AVAILABLE | UNAVAILABLE | PENDING_REVIEW` (`PENDING_REVIEW` = blocked by a player request waiting for the owner; staff HOLDs stay `UNAVAILABLE`). Already-started slots and weekly-reserved slots are `UNAVAILABLE`. `court { id, name, surface_type, players_count, description }` is always public (`surface_type` / `description` are `null` when blank; discovery items carry `surface_type`, `players_count` and `accepts_player_booking`, never `description`). `club.phone_number`, `player_booking { deposit_amount, payment_methods[] }` and slot `price` are public ONLY for courts that accept player bookings (`player_booking` is null otherwise and `price` is null). Never expose customer names/phones, booking notes, booking IDs, statuses, or payment proofs.
 - `/api/v1/clubs/{club_slug}/calendar/`: Operational calendar endpoint.
 - `/api/v1/clubs/{club_slug}/dashboard/summary/`: Combined operational/financial summary.
 - `/api/v1/clubs/{club_slug}/dashboard/overview/`: High-level operations overview.

@@ -631,6 +631,7 @@ def validate_booking_transaction_data(
     amount,
     payment_method,
     payment_reference,
+    allow_pending_player_review=False,
 ):
     if booking.club_id != access.club.id:
         raise SlotyAPIException(
@@ -655,6 +656,10 @@ def validate_booking_transaction_data(
             code="TRANSACTION_BOOKING_LOCKED",
             message=TRANSACTION_BOOKING_LOCKED_MESSAGE,
         )
+    if not allow_pending_player_review:
+        from apps.bookings.services import ensure_booking_not_pending_player_review
+
+        ensure_booking_not_pending_player_review(booking)
     if amount <= 0:
         raise serializers.ValidationError({"amount": "Amount must be greater than 0."})
 
@@ -703,6 +708,7 @@ def create_booking_transaction(
     occurred_at=None,
     occurred_at_provided=False,
     created_by: Profile,
+    allow_pending_player_review=False,
 ):
     occurred_at = occurred_at or timezone.now()
     try:
@@ -766,6 +772,7 @@ def create_booking_transaction(
                     amount=amount,
                     payment_method=payment_method,
                     payment_reference=payment_reference,
+                    allow_pending_player_review=allow_pending_player_review,
                 )
 
                 created_transaction = Transaction.objects.create(

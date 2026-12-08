@@ -1,6 +1,7 @@
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import transaction
+from django.utils.translation import gettext_lazy as _
 from drf_spectacular.utils import extend_schema_field
 from phonenumber_field.serializerfields import PhoneNumberField
 from rest_framework import serializers, status
@@ -165,8 +166,14 @@ class AccountCreatorSerializer(serializers.Serializer):
     name = serializers.CharField()
 
 
+class PlayerIdentitySerializer(serializers.Serializer):
+    full_name = serializers.CharField()
+    phone_number = PhoneNumberField()
+
+
 class UserMeSerializer(serializers.ModelSerializer):
     account_created_by = serializers.SerializerMethodField()
+    player = serializers.SerializerMethodField()
     profile_role = serializers.CharField(
         source="profile.role", read_only=True, allow_null=True
     )
@@ -183,8 +190,20 @@ class UserMeSerializer(serializers.ModelSerializer):
             "is_active",
             "profile_role",
             "account_created_by",
+            "player",
         )
         read_only_fields = fields
+
+    @extend_schema_field(PlayerIdentitySerializer(allow_null=True))
+    def get_player(self, obj):
+        """Return the player's own identity for PLAYER accounts, else null."""
+        profile = getattr(obj, "profile", None)
+        if profile is None or profile.role != Profile.Role.PLAYER:
+            return None
+        player_profile = getattr(profile, "player_profile", None)
+        if player_profile is None:
+            return None
+        return PlayerIdentitySerializer(player_profile).data
 
     @extend_schema_field(AccountCreatorSerializer(allow_null=True))
     def get_account_created_by(self, obj):
@@ -308,3 +327,71 @@ class UserUpdateSerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance):
         return UserListSerializer(instance, context=self.context).data
+
+
+PLAYER_PASSWORD_MIN_LENGTH = 6
+
+
+class PlayerRegistrationSerializer(serializers.Serializer):
+    """
+    Self sign-up for players: phone + password + own name.
+
+    Creates the authentication ``User`` and links it to the global
+    ``PlayerProfile`` for that phone (find-or-create). A profile created earlier
+    by club staff keeps its id and booking history. Email is not collected.
+    """
+
+    phone_number = PhoneNumberField()
+    password = serializers.CharField(write_only=True, trim_whitespace=False)
+    full_name = serializers.CharField(max_length=255, trim_whitespace=True)
+
+    def validate_password(self, value):
+        if len(value) < PLAYER_PASSWORD_MIN_LENGTH:
+            raise serializers.ValidationError(
+                _("Password must be at least 6 characters."),
+                code="PASSWORD_TOO_SHORT",
+            )
+        return value
+
+    def validate_full_name(self, value):
+        if not value.strip():
+            raise serializers.ValidationError(_("Name is required."), code="required")
+        return value.strip()
+
+    def create(self, validated_data):
+        from apps.players.services import (
+            find_or_create_player_profile,
+            link_player_to_user,
+        )
+
+        phone_number = validated_data["phone_number"]
+        with transaction.atomic():
+            if User.objects.filter(phone_number=phone_number).exists():
+                raise SlotyAPIException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    code="PHONE_ALREADY_REGISTERED",
+                    message=_("This phone number already has an account."),
+                )
+            user = User.objects.create_user(
+                phone_number=phone_number,
+                password=validated_data["password"],
+            )
+            player_profile, _created = find_or_create_player_profile(
+                phone_number=str(phone_number),
+                full_name=validated_data["full_name"],
+            )
+            player_profile = link_player_to_user(player_profile, user)
+            # The player owns their preferred personal name (clubs never edit it).
+            if player_profile.full_name != validated_data["full_name"]:
+                player_profile.full_name = validated_data["full_name"]
+                player_profile.save(update_fields=["full_name", "modified"])
+        return user
+
+    def to_representation(self, user):
+        refresh = SlotyTokenObtainPairSerializer.get_token(user)
+        return {"refresh": str(refresh), "access": str(refresh.access_token)}
+
+
+class TokenPairSerializer(serializers.Serializer):
+    refresh = serializers.CharField()
+    access = serializers.CharField()

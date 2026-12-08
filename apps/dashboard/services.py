@@ -28,11 +28,22 @@ from apps.bookings.identity import (
     booking_customer_display_phone,
 )
 from apps.bookings.models import Booking
-from apps.bookings.services import blocking_booking_queryset
+from apps.bookings.services import (
+    active_recurring_anchor_queryset,
+    blocking_booking_queryset,
+    find_active_recurrence_conflict,
+    pending_player_booking_ids,
+)
 from apps.common.egypt_locations import get_location_payload
 from apps.common.weekdays import to_sloty_weekday
 from apps.courts.models import Court, CourtImage, CourtWorkingHour
 from apps.courts.pricing import working_hour_datetime_bounds
+from apps.courts.services import (
+    active_court_payment_methods,
+    court_accepts_player_bookings,
+    court_has_active_payment_method,
+    courts_accepting_player_bookings,
+)
 from apps.dashboard.authorization import (
     can_access_court,
     can_view_financial_summary,
@@ -116,7 +127,7 @@ def build_court_availability_payload(
     blocking_bookings = list(blocking_bookings)
 
     # Only configured intervals produce slots; gaps are closed time.
-    for _period, period_start, period_end in pricing_intervals:
+    for period, period_start, period_end in pricing_intervals:
         current = period_start
         while current + slot_delta <= period_end:
             slot_end = current + slot_delta
@@ -149,6 +160,13 @@ def build_court_availability_payload(
                         and blocking_booking.status == Booking.Status.HOLD
                         else None
                     ),
+                    # Internal keys: authenticated serializers never output them.
+                    "price": period.price,
+                    "blocking_source": (
+                        blocking_booking.source
+                        if blocking_booking is not None
+                        else None
+                    ),
                 }
             )
             current = slot_end
@@ -169,6 +187,50 @@ def get_court_availability(*, access, court, date):
     )
 
 
+def public_slot_availability(*, slot, now, court, anchors, pending_booking_ids):
+    """
+    Sanitized public state for one slot.
+
+    - PENDING_REVIEW: blocked by a player request waiting for the owner.
+    - UNAVAILABLE: any other booking, an already-started slot, or a weekly
+      reservation (the same recurrence rule ``create_booking`` enforces).
+    - AVAILABLE: everything else.
+    """
+    if slot["blocking_booking"] is not None:
+        if slot["blocking_booking"] in pending_booking_ids:
+            return "PENDING_REVIEW"
+        return "UNAVAILABLE"
+    if slot["start_time"] <= now:
+        return "UNAVAILABLE"
+    if anchors and find_active_recurrence_conflict(
+        court=court,
+        start_time=slot["start_time"],
+        end_time=slot["end_time"],
+        anchors=anchors,
+    ):
+        return "UNAVAILABLE"
+    return "AVAILABLE"
+
+
+def public_player_booking_payload(*, court, methods):
+    """Deposit + receiving accounts, or None when self-booking is off."""
+    if not court_accepts_player_bookings(court, methods=methods):
+        return None
+    return {
+        "deposit_amount": court.minimum_deposit,
+        "payment_methods": [
+            {
+                "id": method.id,
+                "method_type": method.method_type,
+                "receiver_number": str(method.receiver_number),
+                "receiver_name": method.receiver_name,
+                "payment_link": method.payment_link,
+            }
+            for method in methods
+        ],
+    }
+
+
 def get_public_court_availability(*, club, court, date):
     if not club.is_active:
         raise serializers.ValidationError({"club": "Club is inactive."})
@@ -180,18 +242,42 @@ def get_public_court_availability(*, club, court, date):
         court=court,
         date=date,
     )
+    methods = list(active_court_payment_methods(court))
+    player_booking = public_player_booking_payload(court=court, methods=methods)
+    raw_slots = availability["slots"]
+    pending_booking_ids = pending_player_booking_ids(
+        slot["blocking_booking"]
+        for slot in raw_slots
+        if slot["blocking_source"] == Booking.Source.PLAYER
+    )
+    anchors = list(active_recurring_anchor_queryset(court)) if raw_slots else []
+    now = timezone.now()
     availability["slots"] = [
         {
             "start_time": slot["start_time"],
             "end_time": slot["end_time"],
-            "availability": "AVAILABLE" if slot["is_available"] else "UNAVAILABLE",
+            "availability": public_slot_availability(
+                slot=slot,
+                now=now,
+                court=court,
+                anchors=anchors,
+                pending_booking_ids=pending_booking_ids,
+            ),
+            "price": slot["price"] if player_booking is not None else None,
         }
-        for slot in availability["slots"]
+        for slot in raw_slots
     ]
+    availability["club"]["phone_number"] = (
+        str(club.phone_number) if club.phone_number else None
+    )
+    availability["court"]["surface_type"] = court.surface_type or None
+    availability["court"]["players_count"] = court.players_count
+    availability["court"]["description"] = court.description or None
+    availability["player_booking"] = player_booking
     return availability
 
 
-def public_courts_queryset(*, court_id=None):
+def public_courts_queryset(*, court_id=None, player_booking_only=False):
     primary_image_key = (
         CourtImage.objects.filter(court_id=OuterRef("pk"))
         .order_by("position", "id")
@@ -200,12 +286,25 @@ def public_courts_queryset(*, court_id=None):
     queryset = (
         Court.objects.filter(club__is_active=True, is_active=True)
         .select_related("club")
-        .annotate(public_image_display_key=Subquery(primary_image_key))
+        .annotate(
+            public_image_display_key=Subquery(primary_image_key),
+            has_active_payment_method=court_has_active_payment_method(),
+        )
         .order_by("club__name", "name", "id")
     )
     if court_id is not None:
         queryset = queryset.filter(pk=court_id)
+    if player_booking_only:
+        queryset = courts_accepting_player_bookings(queryset)
     return queryset
+
+
+def _public_court_accepts_player_booking(court):
+    # Reuse the annotated payment-method check (no extra query per court).
+    has_method = getattr(court, "has_active_payment_method", None)
+    if has_method is None:
+        return court_accepts_player_bookings(court)
+    return court_accepts_player_bookings(court, methods=has_method)
 
 
 def _arabic_location_names():
@@ -230,6 +329,9 @@ def serialize_public_court(*, court, matching_times=None, location_names=None):
     data = {
         "court_id": court.id,
         "court_name": court.name,
+        "surface_type": court.surface_type or None,
+        "players_count": court.players_count,
+        "accepts_player_booking": _public_court_accepts_player_booking(court),
         "club_slug": court.club.slug,
         "club_name": court.club.name,
         "governorate": governorates.get(court.club.governorate),
