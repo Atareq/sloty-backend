@@ -15,7 +15,7 @@
 
 ### 2. Standardized Error Handling ([`apps/common/exceptions.py`](file:///home/tarek/Desktop/sloty/sloty-backend/apps/common/exceptions.py))
 - **Base Exception**: `SlotyAPIException(status_code=..., code=..., message=..., details=...)`. Domain services raise this or subclasses for business rule violations.
-- **Exception Handler**: `sloty_exception_handler` configured in `config.settings.base.REST_FRAMEWORK["EXCEPTION_HANDLER"]`.
+- **Exception Handler**: `sloty_exception_handler` configured in `config.settings.base.REST_FRAMEWORK["EXCEPTION_HANDLER"]`. Generic 404s return `NOT_FOUND` with the translated «This item does not exist.» instead of Django's model-naming text.
 - **Normalized Response Shapes**:
   - `SlotyErrorResponseSerializer` and `SlotyValidationErrorResponseSerializer`
     document these existing runtime shapes when an endpoint declares OpenAPI

@@ -859,6 +859,54 @@ class SettlementPreviewCreateTests(SettlementAPITestCase):
         self.assertEqual(response.data["collected_by"], self.staff.profile.id)
         self.assertFalse(response.data["can_approve"])
 
+    def test_own_empty_custody_preview_is_an_empty_200(self):
+        empty_staff = self.create_user()
+        grant_staff_court(empty_staff, self.court)
+        self.client.force_authenticate(user=empty_staff)
+
+        default = self.client.get(self.settlement_preview_url(self.club))
+        explicit = self.client.get(
+            self.settlement_preview_url(self.club),
+            {"collected_by": empty_staff.profile.id},
+        )
+
+        for response in (default, explicit):
+            self.assertEqual(response.status_code, status.HTTP_200_OK, response.data)
+            self.assertEqual(response.data["collected_by"], empty_staff.profile.id)
+            self.assertTrue(response.data["is_self_preview"])
+            self.assertEqual(response.data["transaction_count"], 0)
+            self.assertEqual(response.data["total_amount"], "0.00")
+            self.assertEqual(response.data["net_amount"], "0.00")
+            self.assertEqual(response.data["transactions"], [])
+            self.assertIsNone(response.data["period_start"])
+            self.assertEqual(
+                set(response.data["totals_by_payment_method"].values()), {"0.00"}
+            )
+
+    def test_empty_preview_of_another_collector_and_empty_create_stay_409(self):
+        empty_staff = self.create_user()
+        grant_staff_court(empty_staff, self.court)
+        self.client.force_authenticate(user=self.owner)
+
+        preview = self.client.get(
+            self.settlement_preview_url(self.club),
+            {"collected_by": empty_staff.profile.id},
+            HTTP_ACCEPT_LANGUAGE="ar",
+        )
+        create = self.client.post(
+            self.settlement_list_url(self.club),
+            self.settlement_payload(collected_by=empty_staff.profile.id),
+            format="json",
+        )
+
+        self.assertEqual(preview.status_code, status.HTTP_409_CONFLICT)
+        self.assert_api_error(preview, "NO_UNSETTLED_TRANSACTIONS")
+        self.assertEqual(
+            preview.data["message"], "مفيش مبالغ محتاجة تتسلّم من الموظف ده."
+        )
+        self.assertEqual(create.status_code, status.HTTP_409_CONFLICT)
+        self.assert_api_error(create, "NO_UNSETTLED_TRANSACTIONS")
+
     def test_settled_transactions_cannot_be_included_again(self):
         first_response = self.client.post(
             self.settlement_list_url(self.club),
@@ -1031,7 +1079,7 @@ class SettlementCurrentCustodyContractTests(SettlementAPITestCase):
 
         self.assertEqual(
             set(inspect.signature(preview).parameters),
-            {"club", "collected_by", "court"},
+            {"club", "collected_by", "court", "allow_empty"},
         )
         self.assertEqual(
             set(inspect.signature(create).parameters),

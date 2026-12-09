@@ -28,7 +28,7 @@
 ## API and OpenAPI contract
 
 - Club-scoped routes live under `/api/v1/clubs/{club_slug}/settlements/`.
-- `GET .../preview/?collected_by=<profile_id>` previews one collector. If omitted, the validated request Profile is used.
+- `GET .../preview/?collected_by=<profile_id>` previews one collector. If omitted, the validated request Profile is used. Own custody with nothing unsettled returns 200 with zero totals and empty lists; another collector (and settlement create) returns 409 `NO_UNSETTLED_TRANSACTIONS`.
 - `GET .../unsettled-summary/?collected_by=<profile_id>` optionally narrows the management summary to one collector.
 - Settlement list filters `settled_by` by the performing Profile ID and `collected_by` by `Transaction.created_by` Profile ID.
 - Settlement response `settled_by` and custody response `collected_by` values are Profile IDs. Display-name fields are presentation only.

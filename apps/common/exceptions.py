@@ -127,10 +127,15 @@ def sloty_exception_handler(exc, context):
         }
         return response
 
+    code = _api_exception_code(exc, response)
+    message = str(response.data.get("detail", exc))
+    # Django's 404 text is English and names the model.
+    if code == "NOT_FOUND" and not hasattr(exc, "api_code"):
+        message = str(_("This item does not exist."))
     response.data = {
         "success": False,
-        "code": _api_exception_code(exc, response),
-        "message": str(response.data.get("detail", exc)),
+        "code": code,
+        "message": message,
     }
     if hasattr(exc, "details") and exc.details:
         response.data["details"] = exc.details
