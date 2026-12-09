@@ -2401,6 +2401,14 @@ def create_player_booking_request(
     """
     from apps.images.processing import ImageProcessingError, process_image
     from apps.images.storage import ImageStorageError, get_payment_proof_storage
+    from apps.players.services import is_player_blocked
+
+    if is_player_blocked(club=court.club, player_profile=player_profile):
+        raise SlotyAPIException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            code="PLAYER_BLOCKED_BY_CLUB",
+            message=_("You can't book online at this court. Call the court."),
+        )
 
     now = timezone.now()
     payment_method = _validate_player_booking_request(
@@ -2501,11 +2509,12 @@ def _lock_pending_proof(booking):
 
 
 def accept_player_payment_proof(
-    *, access, booking, actor: Profile, payment_reference=""
+    *, access, booking, actor: Profile, payment_reference="", deposit_amount=None
 ):
     """
     Owner/Admin accepts the transfer: record the deposit under the OWNER
     (custody stays with the account owner), booking -> CONFIRMED, proof ACCEPTED.
+    ``deposit_amount`` is what arrived (default proof.deposit_amount).
     """
     from apps.transactions.services import create_booking_transaction
 
@@ -2517,17 +2526,28 @@ def accept_player_payment_proof(
                 code="TRANSACTION_BOOKING_LOCKED",
                 message=_("This booking can no longer be changed."),
             )
+        amount = proof.deposit_amount if deposit_amount is None else deposit_amount
+        if amount <= 0:
+            message = _("Enter the amount you received. It must be more than 0.")
+            raise serializers.ValidationError({"deposit_amount": [message]})
+        if amount > locked_booking.total_price:
+            price = f"{locked_booking.total_price:.2f}".rstrip("0").rstrip(".")
+            message = _(
+                "The amount can't be more than the booking price (%(price)s EGP)."
+            ) % {"price": price}
+            raise serializers.ValidationError({"deposit_amount": [message]})
         before_data = booking_audit_snapshot(locked_booking)
         create_booking_transaction(
             access=access,
             booking=locked_booking,
-            amount=proof.deposit_amount,
+            amount=amount,
             payment_method=transaction_payment_method_for(
                 proof.payment_method.method_type
             ),
             payment_reference=payment_reference or "",
             created_by=actor,
             allow_pending_player_review=True,
+            accepting_player_transfer=True,
         )
         proof.review_status = BookingPaymentProof.ReviewStatus.ACCEPTED
         proof.terminated_by = actor

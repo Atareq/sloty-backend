@@ -183,3 +183,53 @@ class PlayerProfileWithVersionsSerializer(PlayerProfileSerializer):
         if versions:
             return versions[0].id
         return None
+
+
+class PlayerRatingSummarySerializer(serializers.Serializer):
+    average = serializers.CharField(allow_null=True)
+    count = serializers.IntegerField()
+
+
+class PlayerRatingSerializer(PlayerRatingSummarySerializer):
+    mine = serializers.IntegerField(allow_null=True)
+
+
+class PlayerRatingWriteSerializer(serializers.Serializer):
+    stars = serializers.IntegerField(min_value=1, max_value=5)
+
+
+class PlayerBlockWriteSerializer(serializers.Serializer):
+    reason = serializers.CharField(
+        required=False, allow_blank=True, default="", max_length=1000
+    )
+
+
+class PlayerBlockStatusSerializer(serializers.Serializer):
+    is_blocked = serializers.BooleanField()
+
+
+class PlayerStatsSerializer(serializers.Serializer):
+    bookings = serializers.IntegerField()
+    no_shows = serializers.IntegerField()
+    cancellations = serializers.IntegerField()
+
+
+class PlayerRecentBookingSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    court_name = serializers.CharField()
+    start_time = serializers.DateTimeField()
+    status = serializers.CharField()
+    review_status = serializers.ChoiceField(
+        choices=("PENDING", "ACCEPTED", "REJECTED"), allow_null=True
+    )
+
+
+class PlayerSummarySerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+    phone = PhoneNumberField()
+    rating = PlayerRatingSerializer()
+    can_rate = serializers.BooleanField()
+    stats = PlayerStatsSerializer()
+    recent_bookings = PlayerRecentBookingSerializer(many=True)
+    is_blocked = serializers.BooleanField()

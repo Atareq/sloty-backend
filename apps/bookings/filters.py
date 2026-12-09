@@ -360,3 +360,11 @@ class BookingAttemptFilter(django_filters.FilterSet):
 
     def filter_date_to(self, queryset, name, value):
         return queryset.filter(requested_start__lt=value)
+
+
+class BookingRequestFilter(django_filters.FilterSet):
+    court = django_filters.NumberFilter(field_name="court_id")
+
+    class Meta:
+        model = Booking
+        fields = ("court",)

@@ -12,9 +12,9 @@
     - `transaction_type=PAYMENT`: Amount must be strictly positive (`amount > 0`).
     - `transaction_type=REFUND`: Amount must be strictly negative (`amount < 0`).
 - **Payment Validation & Deposit Threshold**:
-  - The first active PAYMENT for a normal booking must be at least `min(court.minimum_deposit, booking.total_price)`.
+  - The first active PAYMENT for a normal booking must be at least `min(court.minimum_deposit, booking.total_price)` (not when Owner/Admin accept a player's transfer). The minimum-deposit and exceeds-remaining `amount` errors include the amount; their attempt `failure_code` comes from the raised error, not its text.
   - Creating the first valid payment on a `HOLD` booking confirms it to `CONFIRMED`.
-  - Digital payment methods (`DIGITAL_WALLET`, `BANK_TRANSFER`) require a reference when `Court.requires_digital_payment_reference=True`.
+  - Digital payment methods (`DIGITAL_WALLET`, `BANK_TRANSFER`) require a reference when `Court.requires_digital_payment_reference=True` (not when Owner/Admin accept a player's transfer).
   - `payment_reference` is unique per Club when non-blank.
 - **Transaction Cancellation & Corrections**:
   - Corrections use a logged cancel of the original row via `POST .../transactions/{id}/cancel/` with a required non-empty reason, followed by normal transaction creation.

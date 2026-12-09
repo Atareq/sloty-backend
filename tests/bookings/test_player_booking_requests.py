@@ -583,3 +583,54 @@ class PlayerPaymentProofReviewTests(PlayerBookingTestCase):
         self.assertEqual(detail.data["review_status"], "REJECTED")
         self.assertEqual(detail.data["booking_status"], "CANCELLED")
         self.assertEqual(detail.data["termination_reason"], "Slot closed")
+
+    def test_player_sees_the_amount_that_arrived_and_the_club_phone(self):
+        self.club.phone_number = "+201011112222"
+        self.club.save(update_fields=["phone_number"])
+        booking = self.create_pending_request()
+        self.client.force_authenticate(self.player_user)
+        pending = self.client.get(reverse("player-booking-request-list"))
+        self.client.force_authenticate(self.owner)
+        self.client.post(
+            self.booking_action_url("club-booking-accept-payment-proof", booking),
+            {"deposit_amount": "100.00"},
+            format="json",
+        )
+
+        self.client.force_authenticate(self.player_user)
+        listed = self.client.get(reverse("player-booking-request-list"))
+
+        self.assertEqual(pending.data["results"][0]["paid_amount"], "0.00")
+        item = listed.data["results"][0]
+        self.assertEqual(item["deposit_amount"], "150.00")
+        self.assertEqual(item["paid_amount"], "100.00")
+        self.assertEqual(
+            item["club"],
+            {
+                "slug": "player-club",
+                "name": "Player Club",
+                "phone_number": "+201011112222",
+            },
+        )
+
+    def test_club_phone_is_null_when_unset(self):
+        booking = self.create_pending_request()
+        self.client.force_authenticate(self.player_user)
+
+        detail = self.client.get(
+            reverse("player-booking-request-detail", kwargs={"pk": booking.pk})
+        )
+
+        self.assertIsNone(detail.data["club"]["phone_number"])
+
+    def test_missing_request_returns_arabic_not_found(self):
+        self.client.force_authenticate(self.player_user)
+
+        response = self.client.get(
+            reverse("player-booking-request-detail", kwargs={"pk": 999999}),
+            HTTP_ACCEPT_LANGUAGE="ar",
+        )
+
+        self.assertEqual(response.status_code, status.HTTP_404_NOT_FOUND)
+        self.assertEqual(response.data["code"], "NOT_FOUND")
+        self.assertEqual(response.data["message"], "العنصر ده مش موجود.")

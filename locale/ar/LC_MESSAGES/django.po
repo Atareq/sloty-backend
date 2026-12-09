@@ -174,8 +174,8 @@ msgid "Validation error."
 msgstr "خطأ في التحقق من البيانات."
 
 #: apps/settlements/services.py:15
-msgid "There are no unsettled transactions for this user."
-msgstr "لا توجد معاملات غير مسواة لهذا المستخدم."
+msgid "There are no unsettled transactions for this collector."
+msgstr "مفيش مبالغ محتاجة تتسلّم من الموظف ده."
 
 #: apps/settlements/services.py:18
 msgid "One or more transactions were already settled. Please retry."
@@ -217,11 +217,13 @@ msgstr "لا يمكن إلغاء معاملات الاسترداد."
 msgid "Transactions can only be added to HOLD or CONFIRMED bookings."
 msgstr "يمكن إضافة عمليات الدفع إلى حجوزات الانتظار أو المؤكدة فقط."
 
-msgid "The first payment must be at least the court minimum deposit."
-msgstr "يجب ألا تقل الدفعة الأولى عن الحد الأدنى للعربون المحدد للملعب."
+#, python-format
+msgid "The first payment must be at least the court minimum deposit (%(amount)s EGP)."
+msgstr "أقل عربون للملعب ده %(amount)s ج.م."
 
-msgid "Transaction amount cannot exceed remaining booking amount."
-msgstr "لا يمكن أن يتجاوز مبلغ الدفعة المبلغ المتبقي للحجز."
+#, python-format
+msgid "Transaction amount cannot exceed remaining booking amount (%(amount)s EGP)."
+msgstr "المبلغ أكبر من الباقي على الحجز (%(amount)s ج.م)."
 
 #: apps/reports/serializers.py
 msgid "date_to must be on or after date_from."
@@ -379,3 +381,19 @@ msgstr "حجوزات اللاعبين بتتعمل من اللاعبين بس."
 
 msgid "Image storage is temporarily unavailable."
 msgstr "رفع الصور واقف مؤقتًا. جرّب تاني بعد شوية."
+
+msgid "You can rate the player after they book with you."
+msgstr "تقدر تقيّم اللاعب بعد ما يحجز عندك"
+
+msgid "You can't book online at this court. Call the court."
+msgstr "مش هتقدر تحجز أونلاين في الملعب ده. كلّم الملعب."
+
+msgid "Enter the amount you received. It must be more than 0."
+msgstr "اكتب المبلغ اللي وصلك، لازم يكون أكبر من 0"
+
+#, python-format
+msgid "The amount can't be more than the booking price (%(price)s EGP)."
+msgstr "المبلغ مينفعش يكون أكبر من سعر الحجز (%(price)s ج.م)."
+
+msgid "This item does not exist."
+msgstr "العنصر ده مش موجود."

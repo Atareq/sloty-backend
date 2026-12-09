@@ -35,16 +35,6 @@ _BOOKING_VIEWSET_ACTIONS = {
     "cancellation_preview",
 }
 
-# Owner/Admin only: accept or reject a player's deposit proof (never STAFF).
-_PLAYER_BOOKING_REVIEW_ACTIONS = {"accept_payment_proof", "reject_payment_proof"}
-_COURT_PAYMENT_METHOD_WRITE_ACTIONS = {
-    "list",
-    "retrieve",
-    "create",
-    "partial_update",
-    "destroy",
-}
-
 ROLE_PERMISSIONS: Dict[str, Dict[str, Set[str]]] = {
     Role.ADMIN: {
         "ClubViewSet": {
@@ -72,10 +62,15 @@ ROLE_PERMISSIONS: Dict[str, Dict[str, Set[str]]] = {
             "destroy",
         },
         "CourtImageViewSet": {"list", "retrieve", "create", "destroy", "reorder"},
-        "CourtPaymentMethodViewSet": _COURT_PAYMENT_METHOD_WRITE_ACTIONS,
+        "CourtPaymentMethodViewSet": {
+            "list",
+            "retrieve",
+            "create",
+            "partial_update",
+            "destroy",
+        },
         "BookingViewSet": _BOOKING_VIEWSET_ACTIONS
-        | _PLAYER_BOOKING_REVIEW_ACTIONS
-        | {"update", "destroy"},
+        | {"accept_payment_proof", "reject_payment_proof", "update", "destroy"},
         "BookingAttemptViewSet": {"list", "retrieve", "dismiss"},
         "TransactionViewSet": {"list", "retrieve", "create", "cancel"},
         "TransactionAttemptViewSet": {"list", "retrieve", "dismiss"},
@@ -96,8 +91,17 @@ ROLE_PERMISSIONS: Dict[str, Dict[str, Set[str]]] = {
             "availability",
         },
         "CourtUsageReportViewSet": {"list", "retrieve"},
-        "PlayerProfileViewSet": {"list", "retrieve", "create"},
+        "PlayerProfileViewSet": {
+            "list",
+            "retrieve",
+            "create",
+            "summary",
+            "rating",
+            "block",
+            "unblock",
+        },
         "ClubPlayerViewSet": {"list", "retrieve", "create"},
+        "ClubBookingRequestViewSet": {"list"},
         "OwnerViewSet": {"list", "retrieve", "create"},
         "StaffViewSet": {"list", "retrieve"},
     },
@@ -120,8 +124,15 @@ ROLE_PERMISSIONS: Dict[str, Dict[str, Set[str]]] = {
             "destroy",
         },
         "CourtImageViewSet": {"list", "retrieve", "create", "destroy", "reorder"},
-        "CourtPaymentMethodViewSet": _COURT_PAYMENT_METHOD_WRITE_ACTIONS,
-        "BookingViewSet": _BOOKING_VIEWSET_ACTIONS | _PLAYER_BOOKING_REVIEW_ACTIONS,
+        "CourtPaymentMethodViewSet": {
+            "list",
+            "retrieve",
+            "create",
+            "partial_update",
+            "destroy",
+        },
+        "BookingViewSet": _BOOKING_VIEWSET_ACTIONS
+        | {"accept_payment_proof", "reject_payment_proof"},
         "BookingAttemptViewSet": {"list", "retrieve", "dismiss"},
         "TransactionViewSet": {"list", "retrieve", "create", "cancel"},
         "TransactionAttemptViewSet": {"list", "retrieve", "dismiss"},
@@ -142,8 +153,17 @@ ROLE_PERMISSIONS: Dict[str, Dict[str, Set[str]]] = {
             "availability",
         },
         "CourtUsageReportViewSet": {"list", "retrieve"},
-        "PlayerProfileViewSet": {"list", "retrieve", "create"},
+        "PlayerProfileViewSet": {
+            "list",
+            "retrieve",
+            "create",
+            "summary",
+            "rating",
+            "block",
+            "unblock",
+        },
         "ClubPlayerViewSet": {"list", "retrieve", "create"},
+        "ClubBookingRequestViewSet": {"list"},
         "StaffViewSet": {
             "list",
             "retrieve",
@@ -166,8 +186,9 @@ ROLE_PERMISSIONS: Dict[str, Dict[str, Set[str]]] = {
         "TransactionAttemptViewSet": {"list", "retrieve", "dismiss"},
         "SettlementViewSet": {"list", "retrieve", "preview"},
         "DashboardViewSet": {"summary", "calendar", "availability"},
-        "PlayerProfileViewSet": {"list", "retrieve", "create"},
+        "PlayerProfileViewSet": {"list", "retrieve", "create", "summary"},
         "ClubPlayerViewSet": {"list", "retrieve", "create"},
+        "ClubBookingRequestViewSet": {"list"},
     },
     # Players have no club membership: only their own player-booking requests.
     Role.PLAYER: {

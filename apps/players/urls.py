@@ -27,6 +27,15 @@ player_profile_detail = PlayerProfileViewSet.as_view(
         "get": "retrieve",
     }
 )
+# Owner review of player requests (same player-profiles/{id}/ path)
+player_profile_summary = PlayerProfileViewSet.as_view({"get": "summary"})
+player_profile_rating = PlayerProfileViewSet.as_view({"put": "rating"})
+player_profile_block = PlayerProfileViewSet.as_view(
+    {
+        "post": "block",
+        "delete": "unblock",
+    }
+)
 
 urlpatterns = [
     # Club-scoped player roster
@@ -50,5 +59,20 @@ urlpatterns = [
         "clubs/<slug:club_slug>/player-profiles/<int:pk>/",
         player_profile_detail,
         name="club-player-profile-detail",
+    ),
+    path(
+        "clubs/<slug:club_slug>/player-profiles/<int:pk>/summary/",
+        player_profile_summary,
+        name="club-player-profile-summary",
+    ),
+    path(
+        "clubs/<slug:club_slug>/player-profiles/<int:pk>/rating/",
+        player_profile_rating,
+        name="club-player-profile-rating",
+    ),
+    path(
+        "clubs/<slug:club_slug>/player-profiles/<int:pk>/block/",
+        player_profile_block,
+        name="club-player-profile-block",
     ),
 ]

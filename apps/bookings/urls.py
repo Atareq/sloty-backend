@@ -3,6 +3,7 @@ from django.urls import path
 from apps.bookings.views import (
     BookingAttemptViewSet,
     BookingViewSet,
+    ClubBookingRequestViewSet,
     PlayerBookingRequestViewSet,
 )
 
@@ -25,6 +26,7 @@ booking_reject_payment_proof = BookingViewSet.as_view({"post": "reject_payment_p
 player_booking_request_list = PlayerBookingRequestViewSet.as_view({"get": "list"})
 player_booking_request_detail = PlayerBookingRequestViewSet.as_view({"get": "retrieve"})
 player_booking_request_create = PlayerBookingRequestViewSet.as_view({"post": "create"})
+club_booking_request_list = ClubBookingRequestViewSet.as_view({"get": "list"})
 booking_cancellation_preview = BookingViewSet.as_view({"post": "cancellation_preview"})
 booking_complete = BookingViewSet.as_view({"post": "complete"})
 booking_no_show = BookingViewSet.as_view({"post": "no_show"})
@@ -52,6 +54,11 @@ urlpatterns = [
         "booking-requests/",
         player_booking_request_create,
         name="player-booking-request-create",
+    ),
+    path(
+        "clubs/<slug:club_slug>/booking-requests/",
+        club_booking_request_list,
+        name="club-booking-request-list",
     ),
     path(
         "clubs/<slug:club_slug>/bookings/<int:pk>/payment-proof/accept/",

@@ -14,8 +14,12 @@ from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet
 
-from apps.bookings.filters import BookingAttemptFilter, BookingFilter
-from apps.bookings.models import Booking, BookingAttempt
+from apps.bookings.filters import (
+    BookingAttemptFilter,
+    BookingFilter,
+    BookingRequestFilter,
+)
+from apps.bookings.models import Booking, BookingAttempt, BookingPaymentProof
 from apps.bookings.serializers import (
     BookingAttemptDetailSerializer,
     BookingAttemptDismissSerializer,
@@ -34,6 +38,7 @@ from apps.bookings.serializers import (
     BookingSlotQuerySerializer,
     BookingSlotsResponseSerializer,
     BookingUpdateSerializer,
+    ClubBookingRequestSerializer,
     PaymentProofAcceptSerializer,
     PaymentProofRejectSerializer,
     PlayerBookingRequestCreateSerializer,
@@ -67,6 +72,7 @@ from apps.common.authorization.roles import Role
 from apps.common.authorization.scopes import ResourceScope
 from apps.courts.models import Court
 from apps.players.models import PlayerProfile
+from apps.players.services import annotate_player_rating
 from apps.transactions.services import annotate_booking_paid_amount
 
 
@@ -236,7 +242,8 @@ class BookingViewSet(
         responses=BookingDetailSerializer,
         description=(
             "Owner/Admin only. Accept a player's deposit proof: records the "
-            "deposit under the reviewer (owner custody) and confirms the booking."
+            "deposit under the reviewer (owner custody) and confirms the booking. "
+            "Optional deposit_amount: > 0 and <= total_price."
         ),
     )
     @action(detail=True, methods=["post"], url_path="payment-proof/accept")
@@ -248,6 +255,7 @@ class BookingViewSet(
             booking=booking,
             actor=access.profile,
             payment_reference=data.get("payment_reference", ""),
+            deposit_amount=data.get("deposit_amount"),
         )
         return self.lifecycle_response(self.get_object())
 
@@ -487,6 +495,37 @@ class BookingAttemptViewSet(
 
 
 @extend_schema_view(
+    list=extend_schema(
+        tags=["Bookings"],
+        responses=ClubBookingRequestSerializer,
+        description="Pending player requests, nearest slot first.",
+    ),
+)
+class ClubBookingRequestViewSet(
+    SlotyScopedResourceMixin,
+    ListModelMixin,
+    GenericViewSet,
+):
+    authorization_model = Booking
+    authorization_scope = ResourceScope.COURT
+    authorization_select_related = ("payment_proof__payment_method",)
+    permission_classes = (SlotyBasePermission,)
+    filter_backends = (DjangoFilterBackend,)
+    filterset_class = BookingRequestFilter
+    serializer_class = ClubBookingRequestSerializer
+    http_method_names = ("get", "head", "options")
+
+    def filter_scoped_queryset(self, queryset):
+        queryset = queryset.filter(
+            status=Booking.Status.HOLD,
+            payment_proof__review_status=BookingPaymentProof.ReviewStatus.PENDING,
+        )
+        return annotate_player_rating(
+            queryset, "club_player__player_profile_id"
+        ).order_by("start_time", "created", "id")
+
+
+@extend_schema_view(
     list=extend_schema(tags=["Player"], responses=PlayerBookingRequestSerializer),
     retrieve=extend_schema(tags=["Player"], responses=PlayerBookingRequestSerializer),
     create=extend_schema(
@@ -526,10 +565,12 @@ class PlayerBookingRequestViewSet(ClubScopedViewMixin, GenericViewSet):
         if getattr(self, "swagger_fake_view", False):
             return Booking.objects.none()
         return (
-            Booking.objects.filter(
-                created_by_id=self.get_access_context().profile.pk,
-                source=Booking.Source.PLAYER,
-                payment_proof__isnull=False,
+            annotate_booking_paid_amount(
+                Booking.objects.filter(
+                    created_by_id=self.get_access_context().profile.pk,
+                    source=Booking.Source.PLAYER,
+                    payment_proof__isnull=False,
+                )
             )
             .select_related(
                 "club",

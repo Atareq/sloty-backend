@@ -530,9 +530,13 @@ class TransactionCreateTests(TransactionAPITestCase):
     def test_cannot_create_transaction_that_overpays_booking(self):
         self.create_transaction(self.booking, amount=Decimal("275.00"))
         self.client.force_authenticate(user=self.platform_admin)
+        self.client.credentials(HTTP_ACCEPT_LANGUAGE="ar")
         response = self.post_transaction(self.club, self.booking, amount="50.00")
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assert_field_error(response, "amount")
+        self.assertEqual(
+            response.data["message"], "المبلغ أكبر من الباقي على الحجز (25 ج.م)."
+        )
 
     def test_can_create_partial_payment(self):
         self.client.force_authenticate(user=self.platform_admin)
@@ -545,10 +549,16 @@ class TransactionCreateTests(TransactionAPITestCase):
         self.court.minimum_deposit = Decimal("75.00")
         self.court.save(update_fields=["minimum_deposit"])
         self.client.force_authenticate(user=self.platform_admin)
+        self.client.credentials(HTTP_ACCEPT_LANGUAGE="ar")
         response = self.post_transaction(self.club, self.booking, amount="50.00")
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assert_field_error(response, "amount")
+        self.assertEqual(response.data["message"], "أقل عربون للملعب ده 75 ج.م.")
         self.assertEqual(self.booking.transactions.count(), 0)
+        self.assertEqual(
+            TransactionAttempt.objects.get().failure_code,
+            "FIRST_PAYMENT_MINIMUM_DEPOSIT_REQUIRED",
+        )
 
     def test_can_create_second_payment_up_to_remaining_amount(self):
         self.create_transaction(self.booking, amount=Decimal("100.00"))
