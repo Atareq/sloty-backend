@@ -1086,3 +1086,4 @@ First-party model apps start at `0001_initial.py`. Django may also emit
 `0002_initial.py` for circular foreign keys. Recreate reused test databases
 once with sequential `pytest --create-db` (do not combine `-n` with
 `--create-db` on PostgreSQL), then use the standard `pytest -n 4 --reuse-db`.
+Later model changes are incremental migrations on top of this baseline.
