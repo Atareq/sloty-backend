@@ -6,7 +6,8 @@ from apps.accounts.services import find_orphan_business_users
 from apps.audit.models import AuditLog
 from apps.bookings.models import Booking
 from apps.clubs.models import Club
-from apps.courts.models import Court
+from apps.courts.models import Court, CourtPaymentMethod
+from apps.players.models import PlayerProfile
 from apps.profiles.models import AdminProfile, OwnerProfile, Profile, StaffProfile
 from apps.settlements.models import Settlement, SettlementTransaction
 from apps.transactions.models import Transaction
@@ -19,8 +20,11 @@ class SeedDemoDataCommandTests(TestCase):
     def test_seed_demo_data_creates_one_testing_club_and_related_records(self):
         self.run_seed_command()
 
-        self.assertEqual(User.objects.count(), 3)
-        self.assertEqual(Profile.objects.filter(user__isnull=False).count(), 3)
+        # admin + owner + staff + the self-signed-up demo player
+        self.assertEqual(User.objects.count(), 4)
+        self.assertEqual(Profile.objects.filter(user__isnull=False).count(), 4)
+        self.assertEqual(PlayerProfile.objects.filter(user__isnull=False).count(), 1)
+        self.assertEqual(CourtPaymentMethod.objects.filter(is_active=True).count(), 2)
         self.assertEqual(AdminProfile.objects.count(), 1)
         self.assertEqual(OwnerProfile.objects.count(), 1)
         self.assertEqual(StaffProfile.objects.count(), 1)
@@ -44,6 +48,14 @@ class SeedDemoDataCommandTests(TestCase):
         self.assertEqual(staff.profile.role, Profile.Role.STAFF)
         self.assertEqual(club.name, "Testing")
         self.assertEqual(club.created_by, admin.profile)
+        self.assertEqual(str(club.phone_number), "+201022222221")
+        self.assertEqual(main_court.players_count, 10)
+        self.assertEqual(main_court.surface_type, Court.SurfaceType.ARTIFICIAL_GRASS)
+        self.assertTrue(main_court.description)
+        self.assertTrue(main_court.player_booking_enabled)
+        self.assertEqual(secondary_court.players_count, 14)
+        self.assertEqual(secondary_court.surface_type, Court.SurfaceType.NATURAL_GRASS)
+        self.assertFalse(secondary_court.player_booking_enabled)
         self.assertEqual(owner.profile.owner_profile.clubs.get(), club)
         self.assertEqual(staff.profile.staff_profile.club, club)
         self.assertTrue(
@@ -83,6 +95,7 @@ class SeedDemoDataCommandTests(TestCase):
             "settlements": Settlement.objects.count(),
             "lines": SettlementTransaction.objects.count(),
             "audit_logs": AuditLog.objects.count(),
+            "payment_methods": CourtPaymentMethod.objects.count(),
         }
 
         self.run_seed_command()
@@ -97,6 +110,7 @@ class SeedDemoDataCommandTests(TestCase):
             "settlements": Settlement,
             "lines": SettlementTransaction,
             "audit_logs": AuditLog,
+            "payment_methods": CourtPaymentMethod,
         }
         for model_name, expected_count in counts.items():
             self.assertEqual(models[model_name].objects.count(), expected_count)

@@ -9,6 +9,7 @@ from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
+from freezegun import freeze_time
 from rest_framework import status
 from rest_framework.test import APITestCase
 
@@ -19,6 +20,7 @@ from apps.clubs.models import Club
 from apps.courts.models import (
     Court,
     CourtImage,
+    CourtPaymentMethod,
     CourtWorkingHour,
     CourtWorkingHourPricePeriod,
 )
@@ -292,6 +294,7 @@ class DashboardDataMixin:
 
 class AvailabilityTests(DashboardDataMixin, DashboardAPITestCase):
 
+    @freeze_time("2026-07-01 08:00:00")
     def test_public_availability_is_anonymous_and_sanitized(self):
         response = self.client.get(
             self.public_availability_url(self.club, self.court), {"date": "2026-07-06"}
@@ -299,17 +302,24 @@ class AvailabilityTests(DashboardDataMixin, DashboardAPITestCase):
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(len(response.data["slots"]), 4)
         slot = response.data["slots"][0]
-        self.assertEqual(set(slot), {"start_time", "end_time", "availability"})
+        self.assertEqual(set(slot), {"start_time", "end_time", "availability", "price"})
         self.assertEqual(slot["availability"], "AVAILABLE")
+        # Prices are public only for courts that accept player bookings.
+        self.assertIsNone(slot["price"])
+        self.assertIsNone(response.data["player_booking"])
         payload = response.content.decode()
+        # "player_booking" / "payment_methods" are intentional public self-booking
+        # configuration (deposit + receiving accounts), so the generic substrings
+        # "booking" and "payment" are no longer forbidden; private values are.
         for private_value in (
             "blocking_booking",
             "blocking_status",
-            "booking",
+            "blocking_source",
+            "hold_expires_at",
             "customer_name",
             "customer_phone",
             "notes",
-            "payment",
+            "payment_reference",
             "transaction",
             "staff",
             "recurring_context",
@@ -322,6 +332,52 @@ class AvailabilityTests(DashboardDataMixin, DashboardAPITestCase):
             "DASH-CASH-001",
         ):
             self.assertNotIn(private_value, payload)
+
+    def test_public_availability_and_discovery_show_the_grass_type(self):
+        self.court.surface_type = "NATURAL_GRASS"
+        self.court.save(update_fields=["surface_type"])
+
+        availability = self.client.get(
+            self.public_availability_url(self.club, self.court), {"date": "2026-07-06"}
+        )
+        discovery = self.client.get(reverse("public-court-discovery"), {"page": 1})
+
+        self.assertEqual(availability.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            availability.data["court"],
+            {
+                "id": self.court.id,
+                "name": self.court.name,
+                "surface_type": "NATURAL_GRASS",
+                "players_count": 10,
+                "description": None,
+            },
+        )
+        self.assertEqual(discovery.data["results"][0]["surface_type"], "NATURAL_GRASS")
+
+    def test_public_availability_shows_the_court_size_and_description(self):
+        self.court.players_count = 14
+        self.court.description = "ملعب مغطى وفيه إضاءة ليلية"
+        self.court.save(update_fields=["players_count", "description"])
+
+        availability = self.client.get(
+            self.public_availability_url(self.club, self.court), {"date": "2026-07-06"}
+        )
+        discovery = self.client.get(reverse("public-court-discovery"), {"page": 1})
+
+        self.assertEqual(availability.status_code, status.HTTP_200_OK)
+        self.assertEqual(availability.data["court"]["players_count"], 14)
+        self.assertEqual(
+            availability.data["court"]["description"], "ملعب مغطى وفيه إضاءة ليلية"
+        )
+        discovered = next(
+            item
+            for item in discovery.data["results"]
+            if item["court_id"] == self.court.id
+        )
+        self.assertEqual(discovered["players_count"], 14)
+        # Discovery cards stay short: the description is only on the schedule.
+        self.assertNotIn("description", discovered)
 
     def test_anonymous_rejected(self):
         response = self.client.get(
@@ -486,6 +542,9 @@ class PublicCourtDiscoveryTests(DashboardAPITestCase):
             {
                 "court_id",
                 "court_name",
+                "surface_type",
+                "players_count",
+                "accepts_player_booking",
                 "club_slug",
                 "club_name",
                 "governorate",
@@ -494,6 +553,10 @@ class PublicCourtDiscoveryTests(DashboardAPITestCase):
                 "image_url",
             },
         )
+        # Not set by the owner yet.
+        self.assertIsNone(item["surface_type"])
+        self.assertEqual(item["players_count"], 10)
+        self.assertFalse(item["accepts_player_booking"])
         self.assertEqual(item["club_slug"], self.club.slug)
         self.assertEqual(item["governorate"], "أسيوط")
         self.assertEqual(item["city"], "مركز أسيوط")
@@ -582,6 +645,73 @@ class PublicCourtDiscoveryTests(DashboardAPITestCase):
         self.assertIn(self.court.id, day_only_results)
         self.assertNotIn("matching_times", day_only_results[self.court.id])
 
+    def make_bookable(self, court):
+        court.player_booking_enabled = True
+        court.minimum_deposit = Decimal("150.00")
+        court.save(update_fields=["player_booking_enabled", "minimum_deposit"])
+        return CourtPaymentMethod.objects.create(
+            court=court,
+            method_type=CourtPaymentMethod.MethodType.INSTAPAY,
+            receiver_number="+201012345678",
+            receiver_name="Ahmed",
+        )
+
+    def test_discovery_flags_courts_players_can_book_online(self):
+        bookable = self.create_court(self.club, "Bookable Court")
+        self.make_bookable(bookable)
+        switch_only = self.create_court(self.club, "Switch Only Court")
+        switch_only.player_booking_enabled = True
+        switch_only.minimum_deposit = Decimal("150.00")
+        switch_only.save(update_fields=["player_booking_enabled", "minimum_deposit"])
+        inactive_method_court = self.create_court(self.club, "Old Number Court")
+        method = self.make_bookable(inactive_method_court)
+        method.is_active = False
+        method.save(update_fields=["is_active"])
+
+        with CaptureQueriesContext(connection) as queries:
+            response = self.client.get(self.discovery_url(), {"page": 1})
+
+        self.assertEqual(response.status_code, status.HTTP_200_OK)
+        # The flag is annotated, so it adds no query per court.
+        self.assertEqual(len(queries), 2)
+        flags = {
+            item["court_name"]: item["accepts_player_booking"]
+            for item in response.data["results"]
+        }
+        self.assertEqual(
+            flags,
+            {
+                "Alpha Court": False,
+                "Bookable Court": True,
+                "Old Number Court": False,
+                "Switch Only Court": False,
+            },
+        )
+
+    def test_search_keeps_only_courts_players_can_book_online(self):
+        bookable = self.create_court(self.club, "Bookable Court")
+        self.create_working_hours(bookable)
+        self.make_bookable(bookable)
+
+        only_bookable = self.client.get(self.search_url(), {"player_booking": "true"})
+        self.assertEqual(only_bookable.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            [item["court_id"] for item in only_bookable.data["results"]], [bookable.id]
+        )
+        self.assertTrue(only_bookable.data["results"][0]["accepts_player_booking"])
+
+        with_date = self.client.get(
+            self.search_url(),
+            {"player_booking": "true", "date": timezone.localdate().isoformat()},
+        )
+        self.assertEqual(with_date.status_code, status.HTTP_200_OK)
+        self.assertEqual(
+            [item["court_id"] for item in with_date.data["results"]], [bookable.id]
+        )
+
+        everything = self.client.get(self.search_url(), {"player_booking": "false"})
+        self.assertEqual(everything.data["count"], 2)
+
     def test_search_rejects_invalid_public_parameters(self):
         today = timezone.localdate().isoformat()
         cases = (
@@ -590,6 +720,7 @@ class PublicCourtDiscoveryTests(DashboardAPITestCase):
             {"date": today, "times": "9:00"},
             {"times": "10:00"},
             {"date": (timezone.localdate() + timedelta(days=31)).isoformat()},
+            {"player_booking": "maybe"},
         )
         for params in cases:
             with self.subTest(params=params):
@@ -1581,6 +1712,7 @@ class DashboardMidnightWorkingHourTests(DashboardDataMixin, DashboardAPITestCase
             price=Decimal("300.00"),
         )
 
+    @freeze_time("2026-07-01 08:00:00")
     def test_availability_generates_slots_ending_at_midnight(self):
         self.client.force_authenticate(user=self.platform_admin)
         response = self.client.get(

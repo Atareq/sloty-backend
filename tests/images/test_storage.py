@@ -5,7 +5,10 @@ from django.test import SimpleTestCase, override_settings
 from apps.images.storage import (
     IMAGE_CACHE_CONTROL,
     IMAGE_CONTENT_TYPE,
+    PAYMENT_PROOF_CACHE_CONTROL,
+    ImageStorageError,
     R2ImageStorage,
+    R2PaymentProofStorage,
     build_public_image_url,
 )
 
@@ -65,3 +68,49 @@ class R2ImageStorageTests(SimpleTestCase):
 
         with self.assertRaises(ImageStorageError):
             R2ImageStorage()
+
+
+@override_settings(
+    R2_ENDPOINT="https://account.r2.cloudflarestorage.com",
+    R2_ACCESS_KEY_ID="access-key",
+    R2_SECRET_ACCESS_KEY="secret-key",
+    R2_BUCKET_IMAGE="sloty-images",
+    R2_BUCKET_PAYMENT_PROOF="sloty-payment-proofs",
+    PAYMENT_PROOF_URL_TTL_SECONDS=600,
+)
+class R2PaymentProofStorageTests(SimpleTestCase):
+    @patch("boto3.client")
+    def test_private_bucket_uploads_deletes_and_presigns(self, client_factory):
+        client = Mock()
+        client.generate_presigned_url.return_value = "https://signed.example/key"
+        client_factory.return_value = client
+        storage = R2PaymentProofStorage()
+
+        storage.upload_payment_proof_object(key="payment-proofs/a.webp", content=b"x")
+        storage.delete_payment_proof_object("payment-proofs/a.webp")
+        url = storage.presigned_payment_proof_url("payment-proofs/a.webp")
+
+        self.assertEqual(
+            client.put_object.call_args.kwargs,
+            {
+                "Bucket": "sloty-payment-proofs",
+                "Key": "payment-proofs/a.webp",
+                "Body": b"x",
+                "ContentType": IMAGE_CONTENT_TYPE,
+                "CacheControl": PAYMENT_PROOF_CACHE_CONTROL,
+            },
+        )
+        client.delete_object.assert_called_once_with(
+            Bucket="sloty-payment-proofs", Key="payment-proofs/a.webp"
+        )
+        client.generate_presigned_url.assert_called_once_with(
+            "get_object",
+            Params={"Bucket": "sloty-payment-proofs", "Key": "payment-proofs/a.webp"},
+            ExpiresIn=600,
+        )
+        self.assertEqual(url, "https://signed.example/key")
+
+    @override_settings(R2_BUCKET_PAYMENT_PROOF="")
+    def test_missing_private_bucket_is_a_storage_error(self):
+        with self.assertRaises(ImageStorageError):
+            R2PaymentProofStorage()

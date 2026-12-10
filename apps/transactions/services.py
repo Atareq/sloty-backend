@@ -39,10 +39,10 @@ TRANSACTION_BOOKING_LOCKED_MESSAGE = _(
     "Transactions can only be added to HOLD or CONFIRMED bookings."
 )
 FIRST_PAYMENT_MINIMUM_DEPOSIT_MESSAGE = _(
-    "The first payment must be at least the court minimum deposit."
+    "The first payment must be at least the court minimum deposit (%(amount)s EGP)."
 )
 TRANSACTION_AMOUNT_EXCEEDS_REMAINING_MESSAGE = _(
-    "Transaction amount cannot exceed remaining booking amount."
+    "Transaction amount cannot exceed remaining booking amount (%(amount)s EGP)."
 )
 TRANSACTION_CLIENT_REQUEST_MISMATCH_MESSAGE = _(
     "This client_request_id was already used for a different transaction request."
@@ -60,8 +60,6 @@ PAYMENT_REFERENCE_REQUIRED_CODE = "PAYMENT_REFERENCE_REQUIRED"
 DUPLICATE_PAYMENT_REFERENCE_CODE = "DUPLICATE_PAYMENT_REFERENCE"
 TRANSACTION_VALIDATION_ERROR_CODE = "VALIDATION_ERROR"
 TRANSACTION_ATTEMPT_FAILURE_MESSAGES = {
-    PAYMENT_AMOUNT_EXCEEDS_REMAINING_CODE: TRANSACTION_AMOUNT_EXCEEDS_REMAINING_MESSAGE,
-    FIRST_PAYMENT_MINIMUM_DEPOSIT_CODE: FIRST_PAYMENT_MINIMUM_DEPOSIT_MESSAGE,
     PAYMENT_REFERENCE_REQUIRED_CODE: PAYMENT_REFERENCE_REQUIRED_MESSAGE,
     DUPLICATE_PAYMENT_REFERENCE_CODE: DUPLICATE_PAYMENT_REFERENCE_MESSAGE,
     TRANSACTION_VALIDATION_ERROR_CODE: _("Invalid transaction data."),
@@ -477,14 +475,10 @@ def transaction_attempt_failure_code_for_exception(exc):
     if isinstance(exc, SlotyAPIException):
         return exc.api_code
     if isinstance(exc, serializers.ValidationError):
+        if getattr(exc, "failure_code", None):
+            return exc.failure_code
         detail = exc.detail
         if isinstance(detail, dict):
-            if "amount" in detail:
-                amount_error = first_error_text(detail["amount"])
-                if amount_error == str(TRANSACTION_AMOUNT_EXCEEDS_REMAINING_MESSAGE):
-                    return PAYMENT_AMOUNT_EXCEEDS_REMAINING_CODE
-                if amount_error == str(FIRST_PAYMENT_MINIMUM_DEPOSIT_MESSAGE):
-                    return FIRST_PAYMENT_MINIMUM_DEPOSIT_CODE
             if "payment_reference" in detail:
                 reference_error = first_error_text(detail["payment_reference"])
                 if reference_error == str(DUPLICATE_PAYMENT_REFERENCE_MESSAGE):
@@ -631,7 +625,11 @@ def validate_booking_transaction_data(
     amount,
     payment_method,
     payment_reference,
+    allow_pending_player_review=False,
+    accepting_player_transfer=False,
 ):
+    # Accepting a player's transfer: the screenshot is the evidence, so no
+    # minimum deposit and no required reference.
     if booking.club_id != access.club.id:
         raise SlotyAPIException(
             status_code=status.HTTP_409_CONFLICT,
@@ -655,12 +653,17 @@ def validate_booking_transaction_data(
             code="TRANSACTION_BOOKING_LOCKED",
             message=TRANSACTION_BOOKING_LOCKED_MESSAGE,
         )
+    if not allow_pending_player_review:
+        from apps.bookings.services import ensure_booking_not_pending_player_review
+
+        ensure_booking_not_pending_player_review(booking)
     if amount <= 0:
         raise serializers.ValidationError({"amount": "Amount must be greater than 0."})
 
     normalized_reference = normalize_payment_reference(payment_reference)
     requires_reference = (
-        payment_method
+        not accepting_player_transfer
+        and payment_method
         in {
             Transaction.PaymentMethod.DIGITAL_WALLET,
             Transaction.PaymentMethod.BANK_TRANSFER,
@@ -673,16 +676,24 @@ def validate_booking_transaction_data(
         )
 
     paid_amount = get_booking_paid_amount(booking)
-    if paid_amount + amount > booking.total_price:
-        raise serializers.ValidationError(
-            {"amount": str(TRANSACTION_AMOUNT_EXCEEDS_REMAINING_MESSAGE)}
+    remaining = booking.total_price - paid_amount
+    if amount > remaining:
+        egp = f"{max(remaining, Decimal('0.00')):.2f}".rstrip("0").rstrip(".")
+        error = serializers.ValidationError(
+            {"amount": TRANSACTION_AMOUNT_EXCEEDS_REMAINING_MESSAGE % {"amount": egp}}
         )
-    if paid_amount == Decimal("0.00"):
+        # The message embeds an amount, so the attempt code can't come from text.
+        error.failure_code = PAYMENT_AMOUNT_EXCEEDS_REMAINING_CODE
+        raise error
+    if not accepting_player_transfer and paid_amount == Decimal("0.00"):
         required_deposit = min(booking.court.minimum_deposit, booking.total_price)
         if amount < required_deposit:
-            raise serializers.ValidationError(
-                {"amount": str(FIRST_PAYMENT_MINIMUM_DEPOSIT_MESSAGE)}
+            egp = f"{required_deposit:.2f}".rstrip("0").rstrip(".")
+            error = serializers.ValidationError(
+                {"amount": FIRST_PAYMENT_MINIMUM_DEPOSIT_MESSAGE % {"amount": egp}}
             )
+            error.failure_code = FIRST_PAYMENT_MINIMUM_DEPOSIT_CODE
+            raise error
 
     validate_duplicate_payment_reference(
         club=access.club,
@@ -703,6 +714,8 @@ def create_booking_transaction(
     occurred_at=None,
     occurred_at_provided=False,
     created_by: Profile,
+    allow_pending_player_review=False,
+    accepting_player_transfer=False,
 ):
     occurred_at = occurred_at or timezone.now()
     try:
@@ -766,6 +779,8 @@ def create_booking_transaction(
                     amount=amount,
                     payment_method=payment_method,
                     payment_reference=payment_reference,
+                    allow_pending_player_review=allow_pending_player_review,
+                    accepting_player_transfer=accepting_player_transfer,
                 )
 
                 created_transaction = Transaction.objects.create(

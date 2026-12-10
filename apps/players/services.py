@@ -6,13 +6,18 @@ lives in ViewSets and the authorization matrix. Services own transactions,
 multi-model writes, and data integrity invariants.
 """
 
+from decimal import ROUND_HALF_UP, Decimal
+
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, transaction
-from django.db.models import OuterRef, Subquery
+from django.db.models import Avg, Count, F, IntegerField, OuterRef, Q, Subquery, Value
+from django.db.models.functions import Coalesce
+from django.utils.translation import gettext_lazy as _
 from phonenumber_field.phonenumber import to_python
+from rest_framework import status
 
 from apps.common.exceptions import SlotyAPIException
-from apps.players.models import ClubPlayer, PlayerProfile
+from apps.players.models import ClubPlayer, ClubPlayerBlock, PlayerProfile, PlayerRating
 from apps.profiles.models import Profile
 
 
@@ -236,3 +241,157 @@ def link_player_to_user(player_profile: PlayerProfile, user) -> PlayerProfile:
         locked_profile.user = user
         locked_profile.save(update_fields=["user", "modified"])
     return locked_profile
+
+
+def format_rating_average(value) -> str | None:
+    if value is None:
+        return None
+    return str(Decimal(str(value)).quantize(Decimal("0.1"), rounding=ROUND_HALF_UP))
+
+
+def annotate_player_rating(queryset, player_profile_path: str):
+    """Adds player_rating_average / player_rating_count (all clubs) without N+1."""
+    ratings = (
+        PlayerRating.objects.filter(player_profile_id=OuterRef(player_profile_path))
+        .order_by()
+        .values("player_profile_id")
+    )
+    return queryset.annotate(
+        player_rating_average=Subquery(
+            ratings.annotate(value=Avg("stars")).values("value")[:1]
+        ),
+        player_rating_count=Coalesce(
+            Subquery(
+                ratings.annotate(value=Count("id")).values("value")[:1],
+                output_field=IntegerField(),
+            ),
+            Value(0),
+        ),
+    )
+
+
+def get_player_rating(*, club, player_profile) -> dict:
+    summary = PlayerRating.objects.filter(player_profile=player_profile).aggregate(
+        average=Avg("stars"), count=Count("id")
+    )
+    mine = (
+        PlayerRating.objects.filter(club=club, player_profile=player_profile)
+        .values_list("stars", flat=True)
+        .first()
+    )
+    return {
+        "average": format_rating_average(summary["average"]),
+        "count": summary["count"],
+        "mine": mine,
+    }
+
+
+def player_can_be_rated(*, club, player_profile) -> bool:
+    from apps.bookings.models import Booking
+
+    return Booking.objects.filter(
+        club=club,
+        club_player__player_profile=player_profile,
+        status__in=(
+            Booking.Status.CONFIRMED,
+            Booking.Status.COMPLETED,
+            Booking.Status.NO_SHOW,
+        ),
+    ).exists()
+
+
+def is_player_blocked(*, club, player_profile) -> bool:
+    return ClubPlayerBlock.objects.filter(
+        club=club, player_profile=player_profile
+    ).exists()
+
+
+def player_booking_stats(player_profile) -> dict:
+    """Counts across all clubs; a rejected player request is not a cancellation."""
+    from apps.bookings.models import Booking, BookingPaymentProof
+
+    not_rejected = Q(payment_proof__isnull=True) | Q(
+        payment_proof__review_status__in=(
+            BookingPaymentProof.ReviewStatus.PENDING,
+            BookingPaymentProof.ReviewStatus.ACCEPTED,
+        )
+    )
+    return Booking.objects.filter(club_player__player_profile=player_profile).aggregate(
+        bookings=Count(
+            "id",
+            filter=Q(status__in=(Booking.Status.CONFIRMED, Booking.Status.COMPLETED)),
+        ),
+        no_shows=Count("id", filter=Q(status=Booking.Status.NO_SHOW)),
+        cancellations=Count(
+            "id", filter=Q(status=Booking.Status.CANCELLED) & not_rejected
+        ),
+    )
+
+
+def build_player_summary(*, club, player_profile, club_bookings) -> dict:
+    """``club_bookings`` is the caller's authorized Booking queryset for this club."""
+    recent = (
+        club_bookings.filter(club_player__player_profile=player_profile)
+        .select_related("court")
+        .annotate(proof_review_status=F("payment_proof__review_status"))
+        .order_by("-start_time", "-id")[:5]
+    )
+    club_player = get_current_club_player(club, player_profile)
+    name = (club_player.display_name or "").strip() if club_player else ""
+    return {
+        "id": player_profile.id,
+        "name": name or player_profile.full_name,
+        "phone": player_profile.phone_number,
+        "rating": get_player_rating(club=club, player_profile=player_profile),
+        "can_rate": player_can_be_rated(club=club, player_profile=player_profile),
+        "stats": player_booking_stats(player_profile),
+        "recent_bookings": [
+            {
+                "id": booking.id,
+                "court_name": booking.court.name,
+                "start_time": booking.start_time,
+                "status": booking.status,
+                "review_status": booking.proof_review_status,
+            }
+            for booking in recent
+        ],
+        "is_blocked": is_player_blocked(club=club, player_profile=player_profile),
+    }
+
+
+def rate_player(*, club, player_profile, stars: int, actor) -> PlayerRating:
+    if not player_can_be_rated(club=club, player_profile=player_profile):
+        raise SlotyAPIException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            code="PLAYER_RATING_NOT_ALLOWED",
+            message=_("You can rate the player after they book with you."),
+        )
+    defaults = {"stars": stars, "rated_by": actor}
+    try:
+        with transaction.atomic():
+            rating, _created = PlayerRating.objects.update_or_create(
+                club=club, player_profile=player_profile, defaults=defaults
+            )
+    except IntegrityError:
+        # A concurrent first rating won the unique insert; update it instead.
+        rating, _created = PlayerRating.objects.update_or_create(
+            club=club, player_profile=player_profile, defaults=defaults
+        )
+    return rating
+
+
+def block_player(*, club, player_profile, actor, reason: str = "") -> ClubPlayerBlock:
+    try:
+        with transaction.atomic():
+            block, _created = ClubPlayerBlock.objects.get_or_create(
+                club=club,
+                player_profile=player_profile,
+                defaults={"blocked_by": actor, "reason": (reason or "").strip()},
+            )
+    except IntegrityError:
+        block = ClubPlayerBlock.objects.get(club=club, player_profile=player_profile)
+    return block
+
+
+def unblock_player(*, club, player_profile) -> None:
+    ClubPlayerBlock.objects.filter(club=club, player_profile=player_profile).delete()

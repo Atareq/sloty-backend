@@ -1,6 +1,8 @@
+import logging
 from collections import defaultdict
 from datetime import time, timedelta
 from decimal import Decimal
+from uuid import uuid4
 
 from django.db import IntegrityError, transaction
 from django.db.models import prefetch_related_objects
@@ -21,7 +23,7 @@ from apps.bookings.identity import (
     booking_customer_display_phone,
     resolve_club_player,
 )
-from apps.bookings.models import Booking, BookingAttempt
+from apps.bookings.models import Booking, BookingAttempt, BookingPaymentProof
 from apps.common.authorization.querysets import scoped_queryset
 from apps.common.authorization.roles import Role
 from apps.common.authorization.scopes import ResourceScope
@@ -183,6 +185,21 @@ def blocking_booking_queryset(
     if exclude_booking is not None:
         queryset = queryset.exclude(pk=exclude_booking.pk)
     return exclude_logically_expired_holds(queryset)
+
+
+def pending_player_booking_ids(booking_ids):
+    """Booking ids (of the given ones) whose player payment proof is PENDING."""
+    from apps.bookings.models import BookingPaymentProof
+
+    booking_ids = [booking_id for booking_id in booking_ids if booking_id]
+    if not booking_ids:
+        return set()
+    return set(
+        BookingPaymentProof.objects.filter(
+            booking_id__in=booking_ids,
+            review_status=BookingPaymentProof.ReviewStatus.PENDING,
+        ).values_list("booking_id", flat=True)
+    )
 
 
 def validate_no_booking_overlap(court, start_time, end_time, *, exclude_booking=None):
@@ -846,6 +863,7 @@ def booking_slot_payload(booking):
         "source": booking.source,
         "is_recurring": booking.source == Booking.Source.RECURRING,
         "recurrence_status": booking.recurrence_status,
+        "payment_review_status": booking_payment_review_status(booking),
     }
 
 
@@ -879,7 +897,7 @@ def timeline_booking_queryset(court, start_time, end_time):
     )
     return (
         exclude_logically_expired_holds(queryset)
-        .select_related("club", "court", "club_player__player_profile")
+        .select_related("club", "court", "club_player__player_profile", "payment_proof")
         .order_by("start_time", "id")
     )
 
@@ -1288,6 +1306,7 @@ def update_booking(*, booking, updated_by=None, **validated_data):
             raise serializers.ValidationError(
                 "This booking status cannot be edited in Sprint 3."
             )
+        ensure_booking_not_pending_player_review(locked_booking)
 
         identity_fields = {"customer_name", "customer_phone"}
         identity_requested = bool(identity_fields.intersection(validated_data))
@@ -1343,6 +1362,7 @@ def validate_booking_for_lifecycle_action(*, access, booking):
             code="BOOKING_NOT_IN_CLUB",
             message=BOOKING_NOT_IN_CLUB_MESSAGE,
         )
+    ensure_booking_not_pending_player_review(booking)
 
 
 def validate_allowed_status(*, booking, allowed_statuses, action_label):
@@ -2198,6 +2218,8 @@ def due_hold_booking_candidate_ids(*, now):
             status=Booking.Status.HOLD,
             hold_expires_at__lte=now,
         )
+        # A player's HOLD waits for the owner's decision; no job may end it.
+        .exclude(payment_proof__review_status=BookingPaymentProof.ReviewStatus.PENDING)
         .order_by("id")
         .values_list("id", flat=True)
     )
@@ -2232,3 +2254,364 @@ def expire_due_hold_bookings(*, now=None):
     now = now or timezone.now()
     due_ids = due_hold_booking_candidate_ids(now=now)
     return expire_locked_due_hold_bookings(due_ids=due_ids, now=now)
+
+
+# ---------------------------------------------------------------------------
+# Player self-booking (Booking.Source.PLAYER + BookingPaymentProof)
+# ---------------------------------------------------------------------------
+
+logger = logging.getLogger(__name__)
+
+PLAYER_BOOKING_REVIEW_REQUIRED_MESSAGE = _(
+    "This player booking is waiting for the court manager's decision. "
+    "Accept or reject the payment proof first."
+)
+PAYMENT_PROOF_ALREADY_REVIEWED_MESSAGE = _("This payment proof was already reviewed.")
+PLAYER_BOOKING_DISABLED_MESSAGE = _("This court does not accept player bookings.")
+PAYMENT_METHOD_UNAVAILABLE_MESSAGE = _(
+    "This payment method is no longer available for this court."
+)
+PLAYER_BOOKING_SLOT_STARTED_MESSAGE = _("This time has already started.")
+PLAYER_BOOKING_SINGLE_SLOT_MESSAGE = _("Players can request one slot at a time.")
+
+
+def booking_payment_review_status(booking):
+    """The player proof review status of a booking, or None (no proof)."""
+    try:
+        proof = booking.payment_proof
+    except BookingPaymentProof.DoesNotExist:
+        return None
+    return proof.review_status if proof is not None else None
+
+
+def is_pending_player_booking(booking) -> bool:
+    return booking_payment_review_status(booking) == (
+        BookingPaymentProof.ReviewStatus.PENDING
+    )
+
+
+def ensure_booking_not_pending_player_review(booking):
+    """
+    Block every normal lifecycle/payment/edit action on a player booking that
+    still waits for the owner. Only accept/reject may decide it.
+    """
+    if is_pending_player_booking(booking):
+        raise SlotyAPIException(
+            status_code=status.HTTP_409_CONFLICT,
+            code="PLAYER_BOOKING_REVIEW_REQUIRED",
+            message=PLAYER_BOOKING_REVIEW_REQUIRED_MESSAGE,
+        )
+
+
+def transaction_payment_method_for(method_type):
+    """InstaPay is an IPN bank transfer; Vodafone Cash is a digital wallet."""
+    from apps.courts.models import CourtPaymentMethod
+
+    return {
+        CourtPaymentMethod.MethodType.INSTAPAY: Transaction.PaymentMethod.BANK_TRANSFER,
+        CourtPaymentMethod.MethodType.VODAFONE_CASH: (
+            Transaction.PaymentMethod.DIGITAL_WALLET
+        ),
+    }[method_type]
+
+
+def _player_booking_error(code, message, http_status=status.HTTP_409_CONFLICT):
+    return SlotyAPIException(status_code=http_status, code=code, message=message)
+
+
+def _validate_player_booking_request(
+    *, court, start_time, end_time, payment_method_id, now
+):
+    from apps.courts.models import CourtPaymentMethod
+    from apps.courts.services import (
+        active_court_payment_methods,
+        court_accepts_player_bookings,
+    )
+
+    if not court.is_active or not court.club.is_active:
+        raise _player_booking_error(
+            "PLAYER_BOOKING_DISABLED", PLAYER_BOOKING_DISABLED_MESSAGE
+        )
+    methods = list(active_court_payment_methods(court))
+    if not court_accepts_player_bookings(court, methods=methods):
+        raise _player_booking_error(
+            "PLAYER_BOOKING_DISABLED", PLAYER_BOOKING_DISABLED_MESSAGE
+        )
+    payment_method = next(
+        (method for method in methods if method.id == payment_method_id), None
+    )
+    if payment_method is None:
+        exists = CourtPaymentMethod.objects.filter(
+            pk=payment_method_id, court=court
+        ).exists()
+        raise _player_booking_error(
+            "PAYMENT_METHOD_UNAVAILABLE",
+            PAYMENT_METHOD_UNAVAILABLE_MESSAGE,
+            status.HTTP_409_CONFLICT if exists else status.HTTP_400_BAD_REQUEST,
+        )
+    if start_time <= now:
+        raise _player_booking_error(
+            "PLAYER_BOOKING_SLOT_STARTED", PLAYER_BOOKING_SLOT_STARTED_MESSAGE
+        )
+    if end_time - start_time != timedelta(minutes=court.slot_duration_minutes):
+        raise serializers.ValidationError(
+            {"end_time": [PLAYER_BOOKING_SINGLE_SLOT_MESSAGE]}
+        )
+    return payment_method
+
+
+def _existing_player_request(*, club, client_request_id, player_profile):
+    existing = (
+        Booking.objects.select_related("payment_proof")
+        .filter(club=club, client_request_id=client_request_id)
+        .first()
+    )
+    if existing is None:
+        return None
+    if existing.created_by_id != player_profile.id or existing.source != (
+        Booking.Source.PLAYER
+    ):
+        raise SlotyAPIException(
+            status_code=status.HTTP_409_CONFLICT,
+            code="BOOKING_CLIENT_REQUEST_MISMATCH",
+            message=_("This request id was already used for another booking."),
+        )
+    return existing
+
+
+def create_player_booking_request(
+    *,
+    player_profile,
+    court,
+    start_time,
+    end_time,
+    customer_name,
+    payment_method_id,
+    sender_phone,
+    receipt_file,
+    client_request_id,
+    notes="",
+):
+    """
+    Create a player's HOLD booking + private payment proof.
+
+    Order (mirrors create_court_image): validate -> idempotency -> process the
+    screenshot -> upload to the private bucket -> atomic Booking + proof ->
+    delete the uploaded object if anything after the upload fails.
+    """
+    from apps.images.processing import ImageProcessingError, process_image
+    from apps.images.storage import ImageStorageError, get_payment_proof_storage
+    from apps.players.services import is_player_blocked
+
+    if is_player_blocked(club=court.club, player_profile=player_profile):
+        raise SlotyAPIException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            code="PLAYER_BLOCKED_BY_CLUB",
+            message=_("You can't book online at this court. Call the court."),
+        )
+
+    now = timezone.now()
+    payment_method = _validate_player_booking_request(
+        court=court,
+        start_time=start_time,
+        end_time=end_time,
+        payment_method_id=payment_method_id,
+        now=now,
+    )
+    existing = _existing_player_request(
+        club=court.club,
+        client_request_id=client_request_id,
+        player_profile=player_profile,
+    )
+    if existing is not None:
+        existing._sloty_idempotency_reused = True
+        return existing
+
+    try:
+        processed = process_image(receipt_file)
+    except ImageProcessingError as exc:
+        raise SlotyAPIException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            code=exc.code,
+            message=_(exc.message),
+        ) from exc
+
+    receipt_key = f"payment-proofs/{uuid4()}.webp"
+    try:
+        storage = get_payment_proof_storage()
+        storage.upload_payment_proof_object(
+            key=receipt_key, content=processed.display_bytes
+        )
+    except ImageStorageError as exc:
+        raise SlotyAPIException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            code="IMAGE_STORAGE_UNAVAILABLE",
+            message=_("Image storage is temporarily unavailable."),
+        ) from exc
+
+    try:
+        with transaction.atomic():
+            booking = create_booking(
+                created_by=player_profile,
+                court=court,
+                start_time=start_time,
+                end_time=end_time,
+                requested_at=now,
+                customer_name=customer_name,
+                customer_phone=str(player_profile.phone_number),
+                notes=notes or "",
+                source=Booking.Source.PLAYER,
+                client_request_id=client_request_id,
+            )
+            # The player already sent money: no deadline, only the owner decides.
+            booking.hold_expires_at = None
+            booking.save(update_fields=["hold_expires_at", "modified"])
+            BookingPaymentProof.objects.create(
+                booking=booking,
+                payment_method=payment_method,
+                deposit_amount=court.minimum_deposit,
+                sender_phone=sender_phone,
+                receipt_key=receipt_key,
+            )
+    except Exception:
+        try:
+            storage.delete_payment_proof_object(receipt_key)
+        except ImageStorageError:
+            logger.exception("Payment proof cleanup failed for key %s.", receipt_key)
+        raise
+    booking._sloty_idempotency_reused = False
+    return booking
+
+
+def _lock_pending_proof(booking):
+    locked_booking = (
+        Booking.objects.select_for_update()
+        .select_related("club", "court")
+        .get(pk=booking.pk)
+    )
+    try:
+        proof = BookingPaymentProof.objects.select_for_update().get(
+            booking=locked_booking
+        )
+    except BookingPaymentProof.DoesNotExist as exc:
+        raise SlotyAPIException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            code="PAYMENT_PROOF_NOT_FOUND",
+            message=_("This booking has no payment proof."),
+        ) from exc
+    if proof.review_status != BookingPaymentProof.ReviewStatus.PENDING:
+        raise SlotyAPIException(
+            status_code=status.HTTP_409_CONFLICT,
+            code="PAYMENT_PROOF_ALREADY_REVIEWED",
+            message=PAYMENT_PROOF_ALREADY_REVIEWED_MESSAGE,
+        )
+    return locked_booking, proof
+
+
+def accept_player_payment_proof(
+    *, access, booking, actor: Profile, payment_reference="", deposit_amount=None
+):
+    """
+    Owner/Admin accepts the transfer: record the deposit under the OWNER
+    (custody stays with the account owner), booking -> CONFIRMED, proof ACCEPTED.
+    ``deposit_amount`` is what arrived (default proof.deposit_amount).
+    """
+    from apps.transactions.services import create_booking_transaction
+
+    with transaction.atomic():
+        locked_booking, proof = _lock_pending_proof(booking)
+        if locked_booking.status != Booking.Status.HOLD:
+            raise SlotyAPIException(
+                status_code=status.HTTP_409_CONFLICT,
+                code="TRANSACTION_BOOKING_LOCKED",
+                message=_("This booking can no longer be changed."),
+            )
+        amount = proof.deposit_amount if deposit_amount is None else deposit_amount
+        if amount <= 0:
+            message = _("Enter the amount you received. It must be more than 0.")
+            raise serializers.ValidationError({"deposit_amount": [message]})
+        if amount > locked_booking.total_price:
+            price = f"{locked_booking.total_price:.2f}".rstrip("0").rstrip(".")
+            message = _(
+                "The amount can't be more than the booking price (%(price)s EGP)."
+            ) % {"price": price}
+            raise serializers.ValidationError({"deposit_amount": [message]})
+        before_data = booking_audit_snapshot(locked_booking)
+        create_booking_transaction(
+            access=access,
+            booking=locked_booking,
+            amount=amount,
+            payment_method=transaction_payment_method_for(
+                proof.payment_method.method_type
+            ),
+            payment_reference=payment_reference or "",
+            created_by=actor,
+            allow_pending_player_review=True,
+            accepting_player_transfer=True,
+        )
+        proof.review_status = BookingPaymentProof.ReviewStatus.ACCEPTED
+        proof.terminated_by = actor
+        proof.save(update_fields=["review_status", "terminated_by", "modified"])
+        locked_booking.refresh_from_db()
+        record_audit_log(
+            club=locked_booking.club,
+            court=locked_booking.court,
+            actor=actor,
+            action=AuditLog.Action.BOOKING_UPDATED,
+            entity_type="Booking",
+            entity_id=locked_booking.id,
+            before_data=before_data,
+            after_data=booking_audit_snapshot(locked_booking),
+            metadata={"event": "PLAYER_PAYMENT_PROOF_ACCEPTED"},
+        )
+    return locked_booking
+
+
+def reject_player_payment_proof(*, access, booking, actor: Profile, reason):
+    """
+    Owner/Admin rejects the transfer: booking -> CANCELLED with the reason,
+    proof REJECTED. No refund transaction exists (no money was recorded); the
+    owner returns the transfer outside Sloty.
+    """
+    reason = (reason or "").strip()
+    if not reason:
+        raise serializers.ValidationError({"reason": [_("A reason is required.")]})
+    with transaction.atomic():
+        locked_booking, proof = _lock_pending_proof(booking)
+        if locked_booking.club_id != access.club.id:
+            raise SlotyAPIException(
+                status_code=status.HTTP_409_CONFLICT,
+                code="BOOKING_NOT_IN_CLUB",
+                message=BOOKING_NOT_IN_CLUB_MESSAGE,
+            )
+        before_data = booking_audit_snapshot(locked_booking)
+        locked_booking.status = Booking.Status.CANCELLED
+        locked_booking.cancelled_at = timezone.now()
+        locked_booking.termination_reason = reason
+        locked_booking.last_status_changed_by = actor
+        locked_booking.last_status_changed_by_type = Booking.LastStatusActorType.PROFILE
+        locked_booking.save(
+            update_fields=[
+                "status",
+                "cancelled_at",
+                "termination_reason",
+                "last_status_changed_by",
+                "last_status_changed_by_type",
+                "modified",
+            ]
+        )
+        proof.review_status = BookingPaymentProof.ReviewStatus.REJECTED
+        proof.terminated_by = actor
+        proof.save(update_fields=["review_status", "terminated_by", "modified"])
+        record_audit_log(
+            club=locked_booking.club,
+            court=locked_booking.court,
+            actor=actor,
+            action=AuditLog.Action.BOOKING_CANCELLED,
+            entity_type="Booking",
+            entity_id=locked_booking.id,
+            before_data=before_data,
+            after_data=booking_audit_snapshot(locked_booking),
+            metadata={"event": "PLAYER_PAYMENT_PROOF_REJECTED", "reason": reason},
+        )
+    return locked_booking

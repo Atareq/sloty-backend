@@ -85,6 +85,8 @@ class PublicCourtSearchQuerySerializer(serializers.Serializer):
     court_id = serializers.IntegerField(required=False, min_value=1)
     date = serializers.DateField(required=False)
     times = serializers.CharField(required=False, allow_blank=False)
+    # true = only Courts players can book online.
+    player_booking = serializers.BooleanField(required=False, default=False)
 
     def validate_date(self, value):
         today = timezone.localdate()
@@ -390,23 +392,62 @@ class AvailabilityResponseSerializer(serializers.Serializer):
 class PublicAvailabilitySlotSerializer(serializers.Serializer):
     start_time = serializers.DateTimeField()
     end_time = serializers.DateTimeField()
-    availability = serializers.ChoiceField(choices=("AVAILABLE", "UNAVAILABLE"))
+    availability = serializers.ChoiceField(
+        choices=("AVAILABLE", "UNAVAILABLE", "PENDING_REVIEW")
+    )
+    # Filled only when the court accepts player bookings (player_booking != null).
+    price = serializers.DecimalField(max_digits=10, decimal_places=2, allow_null=True)
+
+
+class PublicAvailabilityClubSerializer(AvailabilityClubSerializer):
+    phone_number = serializers.CharField(allow_null=True)
+
+
+class PublicPaymentMethodSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    method_type = serializers.ChoiceField(choices=("INSTAPAY", "VODAFONE_CASH"))
+    receiver_number = serializers.CharField()
+    receiver_name = serializers.CharField()
+    payment_link = serializers.CharField(allow_blank=True)
+
+
+class PublicPlayerBookingSerializer(serializers.Serializer):
+    deposit_amount = serializers.DecimalField(max_digits=10, decimal_places=2)
+    payment_methods = PublicPaymentMethodSerializer(many=True)
+
+
+class PublicAvailabilityCourtSerializer(AvailabilityCourtSerializer):
+    # NATURAL_GRASS / ARTIFICIAL_GRASS; null until the owner sets it.
+    surface_type = serializers.ChoiceField(
+        choices=("NATURAL_GRASS", "ARTIFICIAL_GRASS"), allow_null=True
+    )
+    # Total players on the pitch: 10 = 5-a-side, 12 = 6-a-side, 14 = 7-a-side.
+    players_count = serializers.IntegerField(min_value=1)
+    # Owner-written public description; null when blank.
+    description = serializers.CharField(allow_null=True)
 
 
 class PublicAvailabilityResponseSerializer(serializers.Serializer):
-    club = AvailabilityClubSerializer()
-    court = AvailabilityCourtSerializer()
+    club = PublicAvailabilityClubSerializer()
+    court = PublicAvailabilityCourtSerializer()
     date = serializers.DateField()
     is_closed = serializers.BooleanField()
     opens_at = serializers.TimeField(allow_null=True)
     closes_at = serializers.TimeField(allow_null=True)
     slot_duration_minutes = serializers.IntegerField()
     slots = PublicAvailabilitySlotSerializer(many=True)
+    player_booking = PublicPlayerBookingSerializer(allow_null=True)
 
 
 class PublicCourtDiscoveryItemSerializer(serializers.Serializer):
     court_id = serializers.IntegerField(min_value=1)
     court_name = serializers.CharField()
+    surface_type = serializers.ChoiceField(
+        choices=("NATURAL_GRASS", "ARTIFICIAL_GRASS"), allow_null=True
+    )
+    players_count = serializers.IntegerField(min_value=1)
+    # Same rule as the Public Schedule `player_booking`: players can book online.
+    accepts_player_booking = serializers.BooleanField()
     club_slug = serializers.CharField()
     club_name = serializers.CharField()
     governorate = serializers.CharField(allow_null=True)

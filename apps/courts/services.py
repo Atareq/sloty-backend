@@ -2,7 +2,8 @@ import logging
 from uuid import uuid4
 
 from django.db import transaction
-from django.db.models import Max
+from django.db.models import Exists, Max, OuterRef
+from django.db.models.deletion import ProtectedError
 from django.utils.translation import gettext_lazy as _
 from rest_framework import serializers, status
 
@@ -10,6 +11,7 @@ from apps.common.exceptions import SlotyAPIException
 from apps.courts.models import (
     Court,
     CourtImage,
+    CourtPaymentMethod,
     CourtWorkingHour,
     CourtWorkingHourPricePeriod,
 )
@@ -453,3 +455,113 @@ def cleanup_orphan_image(*, image_id):
             return False
         image.delete()
     return True
+
+
+# ---------------------------------------------------------------------------
+# Court payment methods (player self-booking)
+# ---------------------------------------------------------------------------
+
+
+def active_court_payment_methods(court):
+    """Active receiving accounts shown to players, InstaPay first."""
+    return CourtPaymentMethod.objects.filter(court=court, is_active=True).order_by(
+        "method_type", "id"
+    )
+
+
+def court_accepts_player_bookings(court, *, methods=None) -> bool:
+    """
+    Player self-booking is ON only when the owner switched it on
+    (``player_booking_enabled``), the deposit is positive and the court has an
+    active payment method.
+    """
+    if not court.player_booking_enabled:
+        return False
+    if court.minimum_deposit is None or court.minimum_deposit <= 0:
+        return False
+    if methods is None:
+        return active_court_payment_methods(court).exists()
+    return bool(methods)
+
+
+def court_has_active_payment_method():
+    """``Exists`` for a Court queryset: at least one active receiving account."""
+    return Exists(
+        CourtPaymentMethod.objects.filter(court_id=OuterRef("pk"), is_active=True)
+    )
+
+
+def courts_accepting_player_bookings(queryset):
+    """
+    Queryset form of :func:`court_accepts_player_bookings` (keep the two in sync):
+    switch on, positive deposit, and an active payment method.
+    """
+    return queryset.filter(
+        court_has_active_payment_method(),
+        player_booking_enabled=True,
+        minimum_deposit__gt=0,
+    )
+
+
+def _lock_court(court):
+    return court.__class__.objects.select_for_update().get(pk=court.pk)
+
+
+def create_court_payment_method(
+    *, court, method_type, receiver_number, receiver_name, payment_link=""
+):
+    """
+    Add the court's active method of ``method_type``.
+
+    An existing active method of the same type is deactivated in the same
+    transaction ("change the number" = replace), keeping old proofs intact.
+    """
+    with transaction.atomic():
+        _lock_court(court)
+        CourtPaymentMethod.objects.filter(
+            court=court, method_type=method_type, is_active=True
+        ).update(is_active=False)
+        return CourtPaymentMethod.objects.create(
+            court=court,
+            method_type=method_type,
+            receiver_number=receiver_number,
+            receiver_name=receiver_name,
+            payment_link=payment_link or "",
+        )
+
+
+def set_court_payment_method_active(*, payment_method, is_active):
+    """Turn a method on/off. Turning one on replaces the active one of its type."""
+    with transaction.atomic():
+        _lock_court(payment_method.court)
+        locked = CourtPaymentMethod.objects.select_for_update().get(
+            pk=payment_method.pk
+        )
+        if is_active and not locked.is_active:
+            CourtPaymentMethod.objects.filter(
+                court_id=locked.court_id,
+                method_type=locked.method_type,
+                is_active=True,
+            ).update(is_active=False)
+        if locked.is_active != is_active:
+            locked.is_active = is_active
+            locked.save(update_fields=["is_active", "modified"])
+        return locked
+
+
+def delete_court_payment_method(*, payment_method):
+    """
+    Delete an unused method; a method referenced by payment proofs is only
+    deactivated so its history stays exact.
+    """
+    with transaction.atomic():
+        locked = CourtPaymentMethod.objects.select_for_update().get(
+            pk=payment_method.pk
+        )
+        try:
+            with transaction.atomic():
+                locked.delete()
+        except ProtectedError:
+            if locked.is_active:
+                locked.is_active = False
+                locked.save(update_fields=["is_active", "modified"])

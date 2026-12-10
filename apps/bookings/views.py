@@ -1,3 +1,4 @@
+from django.shortcuts import get_object_or_404
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework import status
@@ -9,11 +10,16 @@ from rest_framework.mixins import (
     RetrieveModelMixin,
     UpdateModelMixin,
 )
+from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet
 
-from apps.bookings.filters import BookingAttemptFilter, BookingFilter
-from apps.bookings.models import Booking, BookingAttempt
+from apps.bookings.filters import (
+    BookingAttemptFilter,
+    BookingFilter,
+    BookingRequestFilter,
+)
+from apps.bookings.models import Booking, BookingAttempt, BookingPaymentProof
 from apps.bookings.serializers import (
     BookingAttemptDetailSerializer,
     BookingAttemptDismissSerializer,
@@ -32,23 +38,41 @@ from apps.bookings.serializers import (
     BookingSlotQuerySerializer,
     BookingSlotsResponseSerializer,
     BookingUpdateSerializer,
+    ClubBookingRequestSerializer,
+    PaymentProofAcceptSerializer,
+    PaymentProofRejectSerializer,
+    PlayerBookingRequestCreateSerializer,
+    PlayerBookingRequestSerializer,
 )
 from apps.bookings.services import (
+    accept_player_payment_proof,
     build_cancellation_preview,
     cancel_booking,
     complete_booking,
+)
+from apps.bookings.services import (
+    create_player_booking_request as create_player_booking_request_service,
+)
+from apps.bookings.services import (
     dismiss_booking_attempt,
     end_booking_recurrence,
     expire_booking,
     generate_booking_slots,
     no_show_booking,
     preview_recurrence_next,
+    reject_player_payment_proof,
     reschedule_booking,
 )
-from apps.common.authorization.mixins import SlotyScopedResourceMixin
+from apps.common.authorization.mixins import (
+    ClubScopedViewMixin,
+    SlotyScopedResourceMixin,
+)
 from apps.common.authorization.permissions import SlotyBasePermission
 from apps.common.authorization.roles import Role
 from apps.common.authorization.scopes import ResourceScope
+from apps.courts.models import Court
+from apps.players.models import PlayerProfile
+from apps.players.services import annotate_player_rating
 from apps.transactions.services import annotate_booking_paid_amount
 
 
@@ -89,7 +113,11 @@ class BookingViewSet(
 
     authorization_model = Booking
     authorization_scope = ResourceScope.COURT
-    authorization_select_related = ("last_status_changed_by__user",)
+    authorization_select_related = (
+        "last_status_changed_by__user",
+        "payment_proof__payment_method",
+        "payment_proof__terminated_by__user",
+    )
     permission_classes = (SlotyBasePermission,)
     filter_backends = (DjangoFilterBackend,)
     filterset_class = BookingFilter
@@ -128,6 +156,10 @@ class BookingViewSet(
             return BookingEndRecurrenceSerializer
         if self.action == "recurrence_next":
             return BookingRecurrenceNextSerializer
+        if self.action == "accept_payment_proof":
+            return PaymentProofAcceptSerializer
+        if self.action == "reject_payment_proof":
+            return PaymentProofRejectSerializer
         return BookingDetailSerializer
 
     def get_serializer_context(self):
@@ -203,6 +235,50 @@ class BookingViewSet(
             refund_notes=data.get("refund_notes", ""),
         )
         return self.lifecycle_response(booking)
+
+    @extend_schema(
+        tags=["Bookings"],
+        request=PaymentProofAcceptSerializer,
+        responses=BookingDetailSerializer,
+        description=(
+            "Owner/Admin only. Accept a player's deposit proof: records the "
+            "deposit under the reviewer (owner custody) and confirms the booking. "
+            "Optional deposit_amount: > 0 and <= total_price."
+        ),
+    )
+    @action(detail=True, methods=["post"], url_path="payment-proof/accept")
+    def accept_payment_proof(self, request, *args, **kwargs):
+        data = self.validate_action_payload()
+        access, booking = self.get_lifecycle_context()
+        booking = accept_player_payment_proof(
+            access=access,
+            booking=booking,
+            actor=access.profile,
+            payment_reference=data.get("payment_reference", ""),
+            deposit_amount=data.get("deposit_amount"),
+        )
+        return self.lifecycle_response(self.get_object())
+
+    @extend_schema(
+        tags=["Bookings"],
+        request=PaymentProofRejectSerializer,
+        responses=BookingDetailSerializer,
+        description=(
+            "Owner/Admin only. Reject a player's deposit proof: cancels the "
+            "booking with the reason (the owner returns the transfer outside Sloty)."
+        ),
+    )
+    @action(detail=True, methods=["post"], url_path="payment-proof/reject")
+    def reject_payment_proof(self, request, *args, **kwargs):
+        data = self.validate_action_payload()
+        access, booking = self.get_lifecycle_context()
+        reject_player_payment_proof(
+            access=access,
+            booking=booking,
+            actor=access.profile,
+            reason=data["reason"],
+        )
+        return self.lifecycle_response(self.get_object())
 
     @extend_schema(
         tags=["Bookings"],
@@ -415,4 +491,133 @@ class BookingAttemptViewSet(
                 attempt,
                 context=self.get_serializer_context(),
             ).data
+        )
+
+
+@extend_schema_view(
+    list=extend_schema(
+        tags=["Bookings"],
+        responses=ClubBookingRequestSerializer,
+        description="Pending player requests, nearest slot first.",
+    ),
+)
+class ClubBookingRequestViewSet(
+    SlotyScopedResourceMixin,
+    ListModelMixin,
+    GenericViewSet,
+):
+    authorization_model = Booking
+    authorization_scope = ResourceScope.COURT
+    authorization_select_related = ("payment_proof__payment_method",)
+    permission_classes = (SlotyBasePermission,)
+    filter_backends = (DjangoFilterBackend,)
+    filterset_class = BookingRequestFilter
+    serializer_class = ClubBookingRequestSerializer
+    http_method_names = ("get", "head", "options")
+
+    def filter_scoped_queryset(self, queryset):
+        queryset = queryset.filter(
+            status=Booking.Status.HOLD,
+            payment_proof__review_status=BookingPaymentProof.ReviewStatus.PENDING,
+        )
+        return annotate_player_rating(
+            queryset, "club_player__player_profile_id"
+        ).order_by("start_time", "created", "id")
+
+
+@extend_schema_view(
+    list=extend_schema(tags=["Player"], responses=PlayerBookingRequestSerializer),
+    retrieve=extend_schema(tags=["Player"], responses=PlayerBookingRequestSerializer),
+    create=extend_schema(
+        tags=["Player"],
+        request=PlayerBookingRequestCreateSerializer,
+        responses={
+            status.HTTP_201_CREATED: PlayerBookingRequestSerializer,
+            status.HTTP_200_OK: PlayerBookingRequestSerializer,
+        },
+        description=(
+            "Logged-in player requests one slot: multipart with the transfer "
+            "screenshot. Creates a HOLD (source PLAYER) that never expires and "
+            "waits for the Owner/Admin decision."
+        ),
+    ),
+)
+class PlayerBookingRequestViewSet(ClubScopedViewMixin, GenericViewSet):
+    """
+    Players have no club membership, so this view resolves the GLOBAL scope
+    (URL kwargs are ``player_club_slug``/``player_court_id``, not the club
+    scope kwargs) and
+    SlotyBasePermission allows only ROLE_PERMISSIONS[PLAYER]. Querysets are
+    always the player's own PLAYER-source bookings.
+    """
+
+    # The default lookup kwargs ("club_slug"/"court_id") are deliberately absent
+    # from these URLs, so the mixin resolves the GLOBAL scope for players.
+    permission_classes = (SlotyBasePermission,)
+    parser_classes = (MultiPartParser, FormParser, JSONParser)
+    serializer_class = PlayerBookingRequestSerializer
+
+    def get_player_profile(self):
+        profile = self.get_access_context().profile
+        return get_object_or_404(PlayerProfile, pk=profile.pk)
+
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return Booking.objects.none()
+        return (
+            annotate_booking_paid_amount(
+                Booking.objects.filter(
+                    created_by_id=self.get_access_context().profile.pk,
+                    source=Booking.Source.PLAYER,
+                    payment_proof__isnull=False,
+                )
+            )
+            .select_related(
+                "club",
+                "court",
+                "club_player__player_profile",
+                "payment_proof__payment_method",
+            )
+            .order_by("-created", "-id")
+        )
+
+    def list(self, request, *args, **kwargs):
+        queryset = self.get_queryset()
+        page = self.paginate_queryset(queryset)
+        if page is not None:
+            return self.get_paginated_response(
+                PlayerBookingRequestSerializer(page, many=True).data
+            )
+        return Response(PlayerBookingRequestSerializer(queryset, many=True).data)
+
+    def retrieve(self, request, *args, **kwargs):
+        booking = get_object_or_404(self.get_queryset(), pk=kwargs["pk"])
+        return Response(PlayerBookingRequestSerializer(booking).data)
+
+    def create(self, request, *args, **kwargs):
+        court = get_object_or_404(
+            Court.objects.select_related("club"),
+            pk=kwargs["player_court_id"],
+            club__slug=kwargs["player_club_slug"],
+        )
+        serializer = PlayerBookingRequestCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        data = serializer.validated_data
+        booking = create_player_booking_request_service(
+            player_profile=self.get_player_profile(),
+            court=court,
+            start_time=data["start_time"],
+            end_time=data["end_time"],
+            customer_name=data["customer_name"],
+            notes=data.get("notes", ""),
+            payment_method_id=data["payment_method"],
+            sender_phone=data["sender_phone"],
+            receipt_file=data["receipt_image"],
+            client_request_id=data["client_request_id"],
+        )
+        reused = getattr(booking, "_sloty_idempotency_reused", False)
+        booking = self.get_queryset().get(pk=booking.pk)
+        return Response(
+            PlayerBookingRequestSerializer(booking).data,
+            status=status.HTTP_200_OK if reused else status.HTTP_201_CREATED,
         )

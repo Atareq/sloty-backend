@@ -7,12 +7,13 @@ from rest_framework import serializers, status
 from rest_framework.exceptions import PermissionDenied
 
 from apps.bookings.identity import booking_customer_display_name
-from apps.bookings.models import Booking, BookingAttempt
+from apps.bookings.models import Booking, BookingAttempt, BookingPaymentProof
 from apps.bookings.services import (
     FREE_SLOT_STATUS,
     MAX_SLOT_PERIOD_DAYS,
     RECURRING_RESERVED_SLOT_STATUS,
     UNAVAILABLE_SLOT_STATUS,
+    booking_payment_review_status,
     create_booking,
     update_booking,
     validate_booking_duration,
@@ -22,6 +23,7 @@ from apps.common.authorization.scopes import ResourceScope
 from apps.common.exceptions import SlotyAPIException
 from apps.common.serializers import TimezoneAwareDateTimeField
 from apps.courts.models import Court
+from apps.players.serializers import PlayerRatingSummarySerializer
 from apps.transactions.models import Transaction
 from apps.transactions.services import get_booking_paid_amount
 
@@ -178,6 +180,57 @@ class BookingLastStatusActorMixin(serializers.Serializer):
         return None
 
 
+class PaymentProofActorSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+
+
+class BookingPaymentProofSerializer(serializers.ModelSerializer):
+    """Staff/Owner view of a player's deposit proof (receipt via presigned URL)."""
+
+    method_type = serializers.CharField(source="payment_method.method_type")
+    receiver_number = PhoneNumberField(source="payment_method.receiver_number")
+    receiver_name = serializers.CharField(source="payment_method.receiver_name")
+    sender_phone = PhoneNumberField()
+    terminated_by = serializers.SerializerMethodField()
+    receipt_url = serializers.SerializerMethodField()
+
+    class Meta:
+        model = BookingPaymentProof
+        fields = (
+            "id",
+            "method_type",
+            "receiver_number",
+            "receiver_name",
+            "deposit_amount",
+            "sender_phone",
+            "review_status",
+            "terminated_by",
+            "receipt_url",
+            "created",
+            "modified",
+        )
+        read_only_fields = fields
+
+    @extend_schema_field(PaymentProofActorSerializer(allow_null=True))
+    def get_terminated_by(self, obj):
+        actor = obj.terminated_by
+        if actor is None:
+            return None
+        return {"id": actor.id, "name": actor.get_display_name()}
+
+    @extend_schema_field(serializers.URLField(allow_null=True))
+    def get_receipt_url(self, obj):
+        from apps.images.storage import ImageStorageError, get_payment_proof_storage
+
+        try:
+            return get_payment_proof_storage().presigned_payment_proof_url(
+                obj.receipt_key
+            )
+        except ImageStorageError:
+            return None
+
+
 class BookingListSerializer(
     BookingIdentityReadMixin,
     BookingDatetimeReadMixin,
@@ -195,6 +248,7 @@ class BookingListSerializer(
     court_name = serializers.CharField(source="court.name", read_only=True)
     is_recurring = serializers.SerializerMethodField()
     next_recurring_booking_id = serializers.SerializerMethodField()
+    payment_review_status = serializers.SerializerMethodField()
 
     class Meta:
         model = Booking
@@ -225,8 +279,17 @@ class BookingListSerializer(
             "last_status_changed_by_name",
             "created_by",
             "created",
+            "payment_review_status",
         )
         read_only_fields = fields
+
+    @extend_schema_field(
+        serializers.ChoiceField(
+            choices=BookingPaymentProof.ReviewStatus.choices, allow_null=True
+        )
+    )
+    def get_payment_review_status(self, obj):
+        return booking_payment_review_status(obj)
 
 
 class BookingDetailSerializer(
@@ -245,6 +308,7 @@ class BookingDetailSerializer(
     )
     is_recurring = serializers.SerializerMethodField()
     next_recurring_booking_id = serializers.SerializerMethodField()
+    payment_proof = serializers.SerializerMethodField()
 
     class Meta:
         model = Booking
@@ -279,8 +343,17 @@ class BookingDetailSerializer(
             "created_by",
             "created",
             "modified",
+            "payment_proof",
         )
         read_only_fields = fields
+
+    @extend_schema_field(BookingPaymentProofSerializer(allow_null=True))
+    def get_payment_proof(self, obj):
+        try:
+            proof = obj.payment_proof
+        except BookingPaymentProof.DoesNotExist:
+            return None
+        return BookingPaymentProofSerializer(proof).data
 
 
 class BookingCreateSerializer(serializers.ModelSerializer):
@@ -368,6 +441,10 @@ class BookingCreateSerializer(serializers.ModelSerializer):
         if source == Booking.Source.RECURRING:
             raise serializers.ValidationError(
                 {"source": _("Use is_recurring=true to create recurring bookings.")}
+            )
+        if source == Booking.Source.PLAYER:
+            raise serializers.ValidationError(
+                {"source": _("Player bookings are created by players only.")}
             )
         validate_booking_duration(court, attrs["start_time"], attrs["end_time"])
         attrs["source"] = Booking.Source.RECURRING if is_recurring else source
@@ -676,6 +753,14 @@ class BookingSlotBookingSerializer(serializers.Serializer):
         choices=Booking.RecurrenceStatus.choices,
         allow_null=True,
     )
+    payment_review_status = serializers.ChoiceField(
+        choices=BookingPaymentProof.ReviewStatus.choices,
+        allow_null=True,
+        help_text=(
+            "PENDING while a player's deposit proof waits for the Owner/Admin "
+            "decision; null for bookings without a player proof."
+        ),
+    )
 
 
 class BookingSlotRecurringContextSerializer(serializers.Serializer):
@@ -766,3 +851,212 @@ class BookingUpdateSerializer(serializers.ModelSerializer):
 
     def to_representation(self, instance):
         return BookingDetailSerializer(instance, context=self.context).data
+
+
+# ---------------------------------------------------------------------------
+# Player self-booking
+# ---------------------------------------------------------------------------
+
+
+class PlayerBookingRequestCreateSerializer(serializers.Serializer):
+    client_request_id = serializers.UUIDField()
+    start_time = TimezoneAwareDateTimeField()
+    end_time = TimezoneAwareDateTimeField()
+    customer_name = serializers.CharField(max_length=255)
+    notes = serializers.CharField(required=False, allow_blank=True, default="")
+    payment_method = serializers.IntegerField(min_value=1)
+    sender_phone = PhoneNumberField()
+    receipt_image = serializers.FileField()
+
+    def validate_customer_name(self, value):
+        value = value.strip()
+        if not value:
+            raise serializers.ValidationError(_("Name is required."), code="required")
+        return value
+
+    def validate(self, attrs):
+        if attrs["start_time"] >= attrs["end_time"]:
+            raise serializers.ValidationError(
+                {"end_time": [_("end_time must be after start_time.")]}
+            )
+        return attrs
+
+
+class PlayerBookingRequestPaymentMethodSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    method_type = serializers.CharField()
+    receiver_number = PhoneNumberField()
+    receiver_name = serializers.CharField()
+
+
+class PlayerBookingRequestSerializer(serializers.ModelSerializer):
+    """A player's own request (only ever shown to the player who made it)."""
+
+    booking_status = serializers.CharField(source="status")
+    review_status = serializers.CharField(source="payment_proof.review_status")
+    club = serializers.SerializerMethodField()
+    court = serializers.SerializerMethodField()
+    deposit_amount = serializers.DecimalField(
+        source="payment_proof.deposit_amount", max_digits=10, decimal_places=2
+    )
+    payment_method = PlayerBookingRequestPaymentMethodSerializer(
+        source="payment_proof.payment_method"
+    )
+    sender_phone = PhoneNumberField(source="payment_proof.sender_phone")
+    customer_name = serializers.SerializerMethodField()
+    paid_amount = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Booking
+        fields = (
+            "id",
+            "review_status",
+            "booking_status",
+            "club",
+            "court",
+            "start_time",
+            "end_time",
+            "total_price",
+            "deposit_amount",
+            "paid_amount",
+            "payment_method",
+            "sender_phone",
+            "customer_name",
+            "notes",
+            "termination_reason",
+            "created",
+        )
+        read_only_fields = fields
+
+    @extend_schema_field(serializers.DictField())
+    def get_club(self, obj):
+        return {
+            "slug": obj.club.slug,
+            "name": obj.club.name,
+            "phone_number": (
+                str(obj.club.phone_number) if obj.club.phone_number else None
+            ),
+        }
+
+    @extend_schema_field(serializers.DictField())
+    def get_court(self, obj):
+        return {"id": obj.court_id, "name": obj.court.name}
+
+    @extend_schema_field(serializers.CharField())
+    def get_customer_name(self, obj):
+        return booking_customer_display_name(obj)
+
+    @extend_schema_field(serializers.CharField())
+    def get_paid_amount(self, obj):
+        return format_money(get_paid_amount_for_booking(obj))
+
+
+class PaymentProofAcceptSerializer(serializers.Serializer):
+    payment_reference = serializers.CharField(
+        required=False, allow_blank=True, default="", max_length=128
+    )
+    deposit_amount = serializers.DecimalField(
+        required=False,
+        allow_null=True,
+        default=None,
+        max_digits=10,
+        decimal_places=2,
+        help_text="Amount that arrived. Default: payment_proof.deposit_amount.",
+    )
+
+
+class ClubBookingRequestCourtSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+
+
+class ClubBookingRequestPlayerSerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    name = serializers.CharField()
+    phone = PhoneNumberField()
+    rating = PlayerRatingSummarySerializer()
+
+
+class ClubBookingRequestProofSerializer(serializers.Serializer):
+    method_type = serializers.CharField()
+    receiver_number = PhoneNumberField()
+    sender_phone = PhoneNumberField()
+    receipt_url = serializers.URLField(allow_null=True)
+
+
+class ClubBookingRequestSerializer(serializers.ModelSerializer):
+    court = serializers.SerializerMethodField()
+    start_time = serializers.DateTimeField(read_only=True)
+    end_time = serializers.DateTimeField(read_only=True)
+    expected_deposit = serializers.DecimalField(
+        source="payment_proof.deposit_amount",
+        max_digits=10,
+        decimal_places=2,
+        read_only=True,
+    )
+    player = serializers.SerializerMethodField()
+    proof = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Booking
+        fields = (
+            "id",
+            "court",
+            "start_time",
+            "end_time",
+            "created",
+            "expected_deposit",
+            "player",
+            "proof",
+        )
+        read_only_fields = fields
+
+    @extend_schema_field(ClubBookingRequestCourtSerializer())
+    def get_court(self, obj):
+        return {"id": obj.court_id, "name": obj.court.name}
+
+    @extend_schema_field(ClubBookingRequestPlayerSerializer())
+    def get_player(self, obj):
+        from apps.players.services import format_rating_average
+
+        profile = obj.club_player.player_profile
+        return ClubBookingRequestPlayerSerializer(
+            {
+                "id": profile.id,
+                "name": booking_customer_display_name(obj),
+                "phone": profile.phone_number,
+                "rating": {
+                    "average": format_rating_average(
+                        getattr(obj, "player_rating_average", None)
+                    ),
+                    "count": getattr(obj, "player_rating_count", 0) or 0,
+                },
+            }
+        ).data
+
+    @extend_schema_field(ClubBookingRequestProofSerializer())
+    def get_proof(self, obj):
+        from apps.images.storage import ImageStorageError, get_payment_proof_storage
+
+        proof = obj.payment_proof
+        try:
+            # One storage client per response, not one per row.
+            if "payment_proof_storage" not in self.context:
+                self.context["payment_proof_storage"] = get_payment_proof_storage()
+            receipt_url = self.context[
+                "payment_proof_storage"
+            ].presigned_payment_proof_url(proof.receipt_key)
+        except ImageStorageError:
+            receipt_url = None
+        return ClubBookingRequestProofSerializer(
+            {
+                "method_type": proof.payment_method.method_type,
+                "receiver_number": proof.payment_method.receiver_number,
+                "sender_phone": proof.sender_phone,
+                "receipt_url": receipt_url,
+            }
+        ).data
+
+
+class PaymentProofRejectSerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=1000)

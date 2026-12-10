@@ -29,19 +29,16 @@ class UserModelTests(TestCase):
 
     def test_username_field_is_phone_number(self):
         self.assertEqual(User.USERNAME_FIELD, "phone_number")
-        self.assertEqual(User.REQUIRED_FIELDS, ["email"])
+        self.assertEqual(User.REQUIRED_FIELDS, [])
         self.assertFalse(User._meta.get_field("phone_number").null)
         self.assertFalse(User._meta.get_field("phone_number").blank)
 
-    def test_create_user_requires_phone_and_email(self):
+    def test_create_user_requires_phone_but_not_email(self):
         with self.assertRaises(TypeError):
             User.objects.create_user(email="missing-phone@example.com", password="x")
-        with self.assertRaises(ValueError):
-            User.objects.create_user(
-                phone_number="+201011111111",
-                email="",
-                password="x",
-            )
+        user = User.objects.create_user(phone_number="+201011111111", password="x")
+        self.assertEqual(user.email, "")
+        self.assertTrue(User._meta.get_field("email").blank)
 
     def test_phone_number_is_normalized_and_unique(self):
         user = User.objects.create_user(

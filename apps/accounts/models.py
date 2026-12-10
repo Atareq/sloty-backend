@@ -18,9 +18,8 @@ class UserManager(BaseUserManager):
         return phone
 
     def _create_user(self, phone_number, email, password, **extra_fields):
-        if not email:
-            raise ValueError("Users must have an email address.")
-        email = self.normalize_email(email)
+        # Email is optional: phone_number is the only login identity.
+        email = self.normalize_email(email) if email else ""
         user = self.model(
             phone_number=self._normalize_phone(phone_number),
             email=email,
@@ -30,13 +29,13 @@ class UserManager(BaseUserManager):
         user.save(using=self._db)
         return user
 
-    def create_user(self, phone_number, email, password=None, **extra_fields):
+    def create_user(self, phone_number, email="", password=None, **extra_fields):
         extra_fields.setdefault("is_staff", False)
         extra_fields.setdefault("is_superuser", False)
         extra_fields.setdefault("is_active", True)
         return self._create_user(phone_number, email, password, **extra_fields)
 
-    def create_superuser(self, phone_number, email, password=None, **extra_fields):
+    def create_superuser(self, phone_number, email="", password=None, **extra_fields):
         extra_fields.setdefault("is_staff", True)
         extra_fields.setdefault("is_superuser", True)
         extra_fields.setdefault("is_active", True)
@@ -50,10 +49,10 @@ class UserManager(BaseUserManager):
 class User(AbstractUser):
     username = None
     phone_number = PhoneNumberField(unique=True)
-    email = models.EmailField()
+    email = models.EmailField(blank=True)
 
     USERNAME_FIELD = "phone_number"
-    REQUIRED_FIELDS = ["email"]
+    REQUIRED_FIELDS = []
 
     objects = UserManager()
 

@@ -16,11 +16,16 @@ class Court(SlotyTimeStampedModel):
         PADEL = "PADEL", "Padel"
         TENNIS = "TENNIS", "Tennis"
 
+    class SurfaceType(models.TextChoices):
+        NATURAL_GRASS = "NATURAL_GRASS", "Natural grass"
+        ARTIFICIAL_GRASS = "ARTIFICIAL_GRASS", "Artificial grass"
+
     club = models.ForeignKey(
         Club,
         on_delete=models.CASCADE,
         related_name="courts",
     )
+    # Total players on the pitch: 10 = 5-a-side, 12 = 6-a-side, 14 = 7-a-side.
     players_count = models.PositiveIntegerField(
         default=10,
         validators=[
@@ -29,6 +34,13 @@ class Court(SlotyTimeStampedModel):
         ],
     )
     name = models.CharField(max_length=255)
+    # Pitch surface shown to players; blank = the owner has not set it yet.
+    surface_type = models.CharField(
+        max_length=32,
+        choices=SurfaceType.choices,
+        blank=True,
+        default="",
+    )
     phone_number = PhoneNumberField(blank=True, null=True)
     sport_type = models.CharField(
         max_length=32,
@@ -52,6 +64,14 @@ class Court(SlotyTimeStampedModel):
         default=Decimal("0.00"),
         validators=[MinValueValidator(Decimal("0.00"))],
     )
+    player_booking_enabled = models.BooleanField(
+        default=False,
+        help_text=(
+            "Owner switch for player self-booking. Players can request a "
+            "booking only when this is on, minimum_deposit > 0 and the court "
+            "has an active payment method."
+        ),
+    )
     internal_hold_expiry_hours = models.PositiveIntegerField(
         default=12,
         validators=[MinValueValidator(1)],
@@ -67,7 +87,8 @@ class Court(SlotyTimeStampedModel):
             "1-30 is the required calendar-day notice."
         ),
     )
-    notes = models.TextField(blank=True)
+    # Public court description, shown to players on the Public Schedule.
+    description = models.TextField(blank=True)
     created_by = models.ForeignKey(
         "profiles.Profile",
         blank=True,
@@ -296,3 +317,48 @@ class CourtWorkingHourPricePeriod(models.Model):
 
     def __str__(self) -> str:
         return f"{self.working_hour} - {self.starts_at}-{self.ends_at}"
+
+
+class CourtPaymentMethod(SlotyTimeStampedModel):
+    """
+    A receiving account a player transfers the court deposit to.
+
+    Player self-booking is ON for a court when it has at least one active
+    payment method and ``Court.minimum_deposit > 0`` (no separate toggle).
+
+    Rows are immutable except ``is_active``: changing a number creates a new
+    active row and deactivates the old one, so ``BookingPaymentProof`` rows keep
+    pointing at the exact number the player used (no snapshot fields needed).
+    """
+
+    class MethodType(models.TextChoices):
+        INSTAPAY = "INSTAPAY", "InstaPay"
+        VODAFONE_CASH = "VODAFONE_CASH", "Vodafone Cash"
+
+    court = models.ForeignKey(
+        Court,
+        on_delete=models.CASCADE,
+        related_name="payment_methods",
+    )
+    method_type = models.CharField(max_length=32, choices=MethodType.choices)
+    receiver_number = PhoneNumberField()
+    receiver_name = models.CharField(max_length=120)
+    payment_link = models.URLField(blank=True)
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ("method_type", "-created", "-id")
+        constraints = [
+            models.UniqueConstraint(
+                fields=["court", "method_type"],
+                condition=models.Q(is_active=True),
+                name="unique_active_court_payment_method_type",
+            ),
+            models.CheckConstraint(
+                check=models.Q(payment_link="") | models.Q(method_type="INSTAPAY"),
+                name="court_payment_link_instapay_only",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.court} - {self.method_type} ({self.receiver_number})"

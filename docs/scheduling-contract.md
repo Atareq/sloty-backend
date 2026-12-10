@@ -108,6 +108,12 @@ deadline. Later court setting changes do not recalculate an existing deadline.
 Expired HOLDs stop blocking slots immediately; the cleanup command and timer
 only persist the `EXPIRED` status.
 
+**Player requests:** a HOLD with `source = PLAYER` whose payment proof is
+`PENDING` has `hold_expires_at = null`, keeps blocking its slot, and is never
+expired by the timer. Only Owner/Admin accept (deposit → CONFIRMED) or reject
+(CANCELLED). If an accepted player booking later returns to HOLD it gets a
+normal deadline. Public availability shows these slots as `PENDING_REVIEW`.
+
 Booking list and detail responses expose `hold_expires_at`. Occupied slot
 summaries also expose it under `booking`, and dashboard availability includes
 it on the occupied slot. It is null for non-HOLD bookings.

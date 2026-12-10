@@ -9,7 +9,13 @@ from apps.audit.models import AuditLog
 from apps.bookings.models import Booking
 from apps.bookings.services import hold_expiry_deadline, resolve_booking_club_player
 from apps.clubs.models import Club
-from apps.courts.models import Court, CourtWorkingHour, CourtWorkingHourPricePeriod
+from apps.courts.models import (
+    Court,
+    CourtPaymentMethod,
+    CourtWorkingHour,
+    CourtWorkingHourPricePeriod,
+)
+from apps.players.models import PlayerProfile
 from apps.profiles.models import (
     AdminProfile,
     OwnerProfile,
@@ -54,6 +60,22 @@ USER_SPECS = (
     },
 )
 
+# Self-signed-up player (no email, phone + password) for the player booking flow.
+DEMO_PLAYER = {"phone_number": "+201044444441", "full_name": "Demo Player"}
+# Receiving accounts on the testing club's main court (player self-booking ON).
+PAYMENT_METHOD_SPECS = (
+    {
+        "method_type": CourtPaymentMethod.MethodType.INSTAPAY,
+        "receiver_number": "+201022222221",
+        "receiver_name": "Owner Testing",
+    },
+    {
+        "method_type": CourtPaymentMethod.MethodType.VODAFONE_CASH,
+        "receiver_number": "+201022222221",
+        "receiver_name": "Testing Main Court",
+    },
+)
+
 CLUB_SPECS = (
     {
         "key": "testing",
@@ -62,10 +84,34 @@ CLUB_SPECS = (
         "governorate": "ASSIUT",
         "city": "ASSIUT_MARKAZ",
         "address": "Testing club, Assiut",
-        "court_names": ("Testing Main Court", "Testing Secondary Court"),
+        "phone_number": "+201022222221",
     },
 )
 CLUB_SPECS_BY_KEY = {spec["key"]: spec for spec in CLUB_SPECS}
+
+# Per-club courts, in order: index 1 = main court, index 2 = secondary court.
+COURT_SPECS = (
+    {
+        "index": 1,
+        "name": "Testing Main Court",
+        "price": Decimal("300.00"),
+        "players_count": 10,
+        "surface_type": Court.SurfaceType.ARTIFICIAL_GRASS,
+        "description": "ملعب خماسي نجيلة صناعي بإضاءة ليلية.",
+        "requires_digital_payment_reference": False,
+        "player_booking_enabled": True,
+    },
+    {
+        "index": 2,
+        "name": "Testing Secondary Court",
+        "price": Decimal("400.00"),
+        "players_count": 14,
+        "surface_type": Court.SurfaceType.NATURAL_GRASS,
+        "description": "ملعب سباعي نجيلة طبيعية.",
+        "requires_digital_payment_reference": True,
+        "player_booking_enabled": False,
+    },
+)
 
 BOOKING_SPECS = (
     ("hold", Booking.Status.HOLD, "Hold Customer", 10),
@@ -119,6 +165,8 @@ class Command(BaseCommand):
         clubs = self.create_clubs(profiles)
         courts = self.create_courts(profiles, clubs)
         self.create_working_hours(courts)
+        self.create_payment_methods(courts)
+        self.create_demo_player()
         profiles = self.create_profiles(users, clubs, courts, profiles)
         bookings = self.create_bookings(clubs, courts, profiles)
         transactions = self.create_transactions(profiles, bookings)
@@ -141,6 +189,38 @@ class Command(BaseCommand):
             settlements,
             audit_logs,
         )
+
+    def create_payment_methods(self, courts):
+        for club_courts in courts.values():
+            main_court = club_courts[1]
+            for spec in PAYMENT_METHOD_SPECS:
+                CourtPaymentMethod.objects.update_or_create(
+                    court=main_court,
+                    method_type=spec["method_type"],
+                    is_active=True,
+                    defaults={
+                        "receiver_number": spec["receiver_number"],
+                        "receiver_name": spec["receiver_name"],
+                        "payment_link": "",
+                    },
+                )
+
+    def create_demo_player(self):
+        user, _ = User.objects.update_or_create(
+            phone_number=DEMO_PLAYER["phone_number"],
+            defaults={"email": "", "is_active": True},
+        )
+        user.set_password(DEMO_PASSWORD)
+        user.save(update_fields=["password"])
+        PlayerProfile.objects.update_or_create(
+            phone_number=DEMO_PLAYER["phone_number"],
+            defaults={
+                "role": Profile.Role.PLAYER,
+                "full_name": DEMO_PLAYER["full_name"],
+                "user": user,
+            },
+        )
+        return user
 
     def create_users(self):
         users = {}
@@ -187,6 +267,7 @@ class Command(BaseCommand):
                     "governorate": spec["governorate"],
                     "city": spec["city"],
                     "address": spec["address"],
+                    "phone_number": spec["phone_number"],
                     "is_active": True,
                     "created_by": admin_profile,
                 },
@@ -199,24 +280,29 @@ class Command(BaseCommand):
         courts = {}
         for club_key, club in clubs.items():
             courts[club_key] = {}
-            club_spec = CLUB_SPECS_BY_KEY[club_key]
-            for index, price in ((1, Decimal("300.00")), (2, Decimal("400.00"))):
+            for spec in COURT_SPECS:
                 court, _ = Court.objects.update_or_create(
                     club=club,
-                    name=club_spec["court_names"][index - 1],
+                    name=spec["name"],
                     defaults={
                         "sport_type": Court.SportType.FOOTBALL,
-                        "default_price": price,
-                        "minimum_deposit": price,
+                        "players_count": spec["players_count"],
+                        "surface_type": spec["surface_type"],
+                        "description": spec["description"],
+                        "default_price": spec["price"],
+                        "minimum_deposit": spec["price"],
                         "slot_duration_minutes": 60,
                         "is_active": True,
-                        "requires_digital_payment_reference": index == 2,
+                        "requires_digital_payment_reference": spec[
+                            "requires_digital_payment_reference"
+                        ],
+                        "player_booking_enabled": spec["player_booking_enabled"],
                         "internal_hold_expiry_hours": 12,
                         "cancellation_refund_notice_days": 0,
                         "created_by": admin_profile,
                     },
                 )
-                courts[club_key][index] = court
+                courts[club_key][spec["index"]] = court
         return courts
 
     def create_working_hours(self, courts):
@@ -548,6 +634,7 @@ class Command(BaseCommand):
         self.stdout.write("Users:")
         for user in users.values():
             self.stdout.write(f"- {user.phone_number} / {DEMO_PASSWORD}")
+        self.stdout.write(f"- {DEMO_PLAYER['phone_number']} / {DEMO_PASSWORD} (player)")
         self.stdout.write("")
         self.stdout.write("Clubs:")
         for club in clubs.values():

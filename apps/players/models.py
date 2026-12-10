@@ -16,12 +16,18 @@ Identity boundary:
   ClubPlayer identity is club + player_profile + exact display_name.
   Historical Booking.club_player relationships remain intact. Last-used
   recency is derived from the latest Booking, not from a version chain.
+
+PlayerRating / ClubPlayerBlock key on (club, player_profile), not ClubPlayer:
+  a player can have several ClubPlayer rows in one club.
 """
 
+from django.core.validators import MaxValueValidator, MinValueValidator
 from django.db import models
+from django.db.models import Q
 from phonenumber_field.modelfields import PhoneNumberField
 
 from apps.clubs.models import Club
+from apps.common.models import SlotyCreatedModel, SlotyTimeStampedModel
 from apps.profiles.models import Profile
 
 
@@ -141,3 +147,77 @@ class ClubPlayer(models.Model):
     def __str__(self) -> str:
         label = self.display_name or str(self.player_profile)
         return f"ClubPlayer({self.club_id}, {label})"
+
+
+class PlayerRating(SlotyTimeStampedModel):
+    """One club's 1-5 stars for a player; rating again replaces them."""
+
+    club = models.ForeignKey(
+        Club,
+        on_delete=models.CASCADE,
+        related_name="player_ratings",
+    )
+    player_profile = models.ForeignKey(
+        PlayerProfile,
+        on_delete=models.CASCADE,
+        related_name="ratings",
+    )
+    stars = models.PositiveSmallIntegerField(
+        validators=[MinValueValidator(1), MaxValueValidator(5)],
+    )
+    rated_by = models.ForeignKey(
+        Profile,
+        blank=True,
+        null=True,
+        on_delete=models.SET_NULL,
+        related_name="given_player_ratings",
+    )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["club", "player_profile"],
+                name="unique_player_rating_per_club",
+            ),
+            models.CheckConstraint(
+                check=Q(stars__gte=1) & Q(stars__lte=5),
+                name="player_rating_stars_1_to_5",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"PlayerRating({self.club_id}, {self.player_profile_id}, {self.stars})"
+
+
+class ClubPlayerBlock(SlotyCreatedModel):
+    """The player cannot send online requests to this club; unblock deletes it."""
+
+    club = models.ForeignKey(
+        Club,
+        on_delete=models.CASCADE,
+        related_name="player_blocks",
+    )
+    player_profile = models.ForeignKey(
+        PlayerProfile,
+        on_delete=models.CASCADE,
+        related_name="club_blocks",
+    )
+    reason = models.TextField(blank=True)
+    blocked_by = models.ForeignKey(
+        Profile,
+        blank=True,
+        null=True,
+        on_delete=models.SET_NULL,
+        related_name="player_blocks_made",
+    )
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["club", "player_profile"],
+                name="unique_club_player_block",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"ClubPlayerBlock({self.club_id}, {self.player_profile_id})"

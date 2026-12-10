@@ -73,8 +73,13 @@ credentials, endpoint details, buckets, or user-uploaded filenames in API
 responses. Production must provision the R2 bucket, least-privilege S3 API
 credentials for that bucket, and a public Cloudflare/CDN custom-domain mapping
 for `IMAGES_PUBLIC_BASE_URL`; this repository does not create those cloud
-resources. PostgreSQL backup storage uses the same `R2_ENDPOINT`,
-`R2_ACCESS_KEY_ID`, and `R2_SECRET_ACCESS_KEY` connection configuration with
-its own `R2_BUCKET_BACKUP` in `backup.env`; image storage must never select
-that bucket. The Cloudflare API token must have access to both named buckets.
+resources. Private player payment-proof screenshots use
+`R2_BUCKET_PAYMENT_PROOF`, and PostgreSQL backup storage uses
+`R2_BUCKET_BACKUP` in `backup.env`; image storage must never select either
+bucket. All three buckets live in one Cloudflare account and share one R2 API
+token (the same `R2_ENDPOINT`, `R2_ACCESS_KEY_ID`, and `R2_SECRET_ACCESS_KEY`
+values), so that token must have Object Read & Write access to every bucket.
+The payment-proof bucket has an R2 lifecycle rule on the `payment-proofs/`
+prefix that deletes objects after a fixed age, so new proofs replace the
+oldest ones; the application never deletes a proof after review.
 Tests mock the storage boundary and must make zero R2 network calls.

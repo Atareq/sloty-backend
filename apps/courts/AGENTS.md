@@ -107,3 +107,13 @@ image still bridged elsewhere.
 - Key test files:
   - `test_court_api.py`: Court configuration, pricing periods, and weekly replacement (existing API behavior, unchanged by the Spine migration).
   - `test_court_authorization.py`: `authorization_config` contract checks, owner/staff access, cross-club isolation, and working-hours write authority.
+
+## Court Payment Methods (player deposits)
+
+- `CourtPaymentMethod`: `method_type` (`INSTAPAY`, `VODAFONE_CASH`), `receiver_number` (E.164), `receiver_name`, optional `payment_link` (InstaPay only, https), `is_active`. One active method per type per court (conditional unique constraint).
+- Rows are immutable except `is_active`. Adding a method of an existing type replaces (deactivates) the active one; reactivating replaces too; deleting a method referenced by a payment proof only deactivates it.
+- Player self-booking is ON only when the owner switched `Court.player_booking_enabled` on (Admin/Owner via court `PATCH`; default `False`), `minimum_deposit > 0`, and the court has ≥ 1 active method (`court_accepts_player_bookings`). The owner manages the receiving numbers from the frontend court settings (`payment-methods/` create = replace, `PATCH is_active=false` = turn off).
+- `players_count` (total players on the pitch: 10 = خماسي, 12 = سداسي, 14 = سباعي; default 10, range 1–100) is exposed on court list/detail and writable by Admin/Owner via court `PATCH`. The frontend court settings save it with the other court fields.
+- `surface_type` (`NATURAL_GRASS` / `ARTIFICIAL_GRASS`, blank = not set) is writable by Admin/Owner via court `PATCH` and is public: discovery items and public availability `court` return it (`null` when blank) so players see the grass type.
+- `description` (text, blank allowed; formerly `notes`) is the owner-written court description. It is **public**: public availability `court` returns it (`null` when blank) and the frontend labels the field as visible to players. Never store internal remarks in it. Discovery items return `players_count` but not `description`, to keep cards short.
+- API: `GET|POST /api/v1/clubs/{slug}/courts/{court_id}/payment-methods/`, `PATCH|DELETE …/{payment_method_id}/` (PATCH accepts `is_active` only). Admin/Owner write, Staff read (matrix `CourtPaymentMethodViewSet`).

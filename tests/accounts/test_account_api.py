@@ -121,8 +121,10 @@ class MeAPITests(AccountAPITestCase):
                 "is_active",
                 "profile_role",
                 "account_created_by",
+                "player",
             },
         )
+        self.assertIsNone(response.data["player"])
         self.assertEqual(response.data["id"], user.id)
         self.assertEqual(response.data["phone_number"], str(user.phone_number))
         self.assertEqual(response.data["profile_role"], "STAFF")

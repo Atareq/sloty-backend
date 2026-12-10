@@ -6,6 +6,8 @@
 
 - [`PlayerProfile`](file:///home/tarek/Desktop/sloty/sloty-backend/apps/players/models.py) — global customer identity and real `Profile` child, keyed by phone number. A player does not need a user account.
 - [`ClubPlayer`](file:///home/tarek/Desktop/sloty/sloty-backend/apps/players/models.py) — club-local representation of a player (display name, jersey number). Each club labels and numbers players independently.
+- `PlayerRating` — one club's 1–5 stars for a player, unique `(club, player_profile)`. Average and count are shown to every club; nobody sees who rated.
+- `ClubPlayerBlock` — unique `(club, player_profile)`, private `reason`. A blocked player gets `PLAYER_BLOCKED_BY_CLUB` (403) on new requests to that club's courts; unblock deletes the row.
 
 **Read the security architecture and architectural decisions for the full identity boundary:**
 → [`docs/architecture/security-architecture-v1.md §1`](file:///home/tarek/Desktop/sloty/sloty-backend/docs/architecture/security-architecture-v1.md)
@@ -139,9 +141,9 @@ Entries in [`apps/common/authorization/matrix.py`](file:///home/tarek/Desktop/sl
 
 | Role | PlayerProfileViewSet | ClubPlayerViewSet |
 |---|---|---|
-| ADMIN | list, retrieve, create | list, retrieve, create |
-| OWNER | list, retrieve, create | list, retrieve, create |
-| STAFF | list, retrieve, create | list, retrieve, create |
+| ADMIN | list, retrieve, create, summary, rating, block, unblock | list, retrieve, create |
+| OWNER | list, retrieve, create, summary, rating, block, unblock | list, retrieve, create |
+| STAFF | list, retrieve, create, summary | list, retrieve, create |
 
 No `update`/`partial_update` for any role.
 
@@ -161,6 +163,9 @@ All endpoints are club-scoped under `/api/v1/clubs/{club_slug}/`.
 | GET | `clubs/{club_slug}/player-profiles/` | `PlayerProfileViewSet` | list (club-linked only) |
 | POST | `clubs/{club_slug}/player-profiles/` | `PlayerProfileViewSet` | create (find-or-create; 201 new / 200 existing) |
 | GET | `clubs/{club_slug}/player-profiles/{pk}/` | `PlayerProfileViewSet` | retrieve |
+| GET | `clubs/{club_slug}/player-profiles/{pk}/summary/` | `PlayerProfileViewSet` | summary (404 unless the player booked or requested here; `stats` and rating average cover all clubs; `recent_bookings[].review_status` is the proof status or null) |
+| PUT | `clubs/{club_slug}/player-profiles/{pk}/rating/` | `PlayerProfileViewSet` | rating `{stars}` (403 `PLAYER_RATING_NOT_ALLOWED` until a CONFIRMED/COMPLETED/NO_SHOW booking here) |
+| POST / DELETE | `clubs/{club_slug}/player-profiles/{pk}/block/` | `PlayerProfileViewSet` | block / unblock (idempotent) |
 
 ### ClubPlayer create payload
 

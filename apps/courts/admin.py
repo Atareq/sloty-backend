@@ -17,6 +17,7 @@ class CourtAdmin(admin.ModelAdmin):
         "sport_type",
         "is_active",
         "requires_digital_payment_reference",
+        "player_booking_enabled",
     )
     search_fields = ("name", "club__name")
 

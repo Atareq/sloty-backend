@@ -243,6 +243,10 @@ R2_BUCKET_IMAGE = os.environ.get("R2_BUCKET_IMAGE", "").strip()
 IMAGES_PUBLIC_BASE_URL = (
     os.environ.get("IMAGES_PUBLIC_BASE_URL", "").strip().rstrip("/")
 )
+# Player payment-proof screenshots live in a separate PRIVATE bucket. They are
+# never public: staff/owner read them through short-lived presigned URLs.
+R2_BUCKET_PAYMENT_PROOF = os.environ.get("R2_BUCKET_PAYMENT_PROOF", "").strip()
+PAYMENT_PROOF_URL_TTL_SECONDS = env_int("PAYMENT_PROOF_URL_TTL_SECONDS", 900)
 
 # Upload limits apply to decoded source images before the two permanent WebP
 # variants are generated.  They are configurable for operations but centralized

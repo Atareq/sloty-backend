@@ -28,6 +28,11 @@ orphan-cleanup policy belongs to the consuming domain.
   It does not know Court, HTTP, R2 credentials, or database relationships.
 - Display is max 1920px at WebP quality 84; thumbnail is max 640px at quality
   78. Neither variant upscales a smaller source. Source files are never stored.
+- `storage.py` also owns the PRIVATE payment-proof boundary
+  (`R2PaymentProofStorage`): it selects only `R2_BUCKET_PAYMENT_PROOF`, writes
+  `image/webp` with `private, no-store`, and returns short-lived presigned GET
+  URLs (`PAYMENT_PROOF_URL_TTL_SECONDS`). Payment proofs are never served from
+  `IMAGES_PUBLIC_BASE_URL` and never stored as `Image` rows.
 - `storage.py` is the sole R2/S3-compatible boundary. It uploads immutable
   `image/webp` objects with year-long immutable caching and derives CDN URLs at
   serialization time from `IMAGES_PUBLIC_BASE_URL`; URLs never enter the

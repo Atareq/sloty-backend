@@ -2913,6 +2913,7 @@ class BookingLifecycleActionTests(BookingAPITestCase):
         "created_by",
         "created",
         "modified",
+        "payment_proof",
     }
 
     def setUp(self):

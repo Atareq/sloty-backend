@@ -8,9 +8,12 @@ PlayerProfileViewSet — club-scope-gated access to global profiles,
 """
 
 from django.db.models import Prefetch
+from django.http import Http404
+from django.shortcuts import get_object_or_404
 from django_filters.rest_framework import DjangoFilterBackend
 from drf_spectacular.utils import extend_schema, extend_schema_view
 from rest_framework import status
+from rest_framework.decorators import action
 from rest_framework.mixins import CreateModelMixin, ListModelMixin, RetrieveModelMixin
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet
@@ -20,24 +23,35 @@ from apps.common.authorization.mixins import (
     SlotyScopedResourceMixin,
 )
 from apps.common.authorization.permissions import SlotyBasePermission
+from apps.common.authorization.querysets import scoped_queryset
 from apps.common.authorization.scopes import ResourceScope
 from apps.players.filters import (
     ClubPlayerFilterSet,
     ClubPlayerOrderingFilter,
     PlayerProfileFilterSet,
 )
-from apps.players.models import ClubPlayer, PlayerProfile
+from apps.players.models import ClubPlayer, ClubPlayerBlock, PlayerProfile
 from apps.players.serializers import (
     ClubPlayerCreateSerializer,
     ClubPlayerSerializer,
+    PlayerBlockStatusSerializer,
+    PlayerBlockWriteSerializer,
     PlayerProfileCreateSerializer,
     PlayerProfileWithVersionsSerializer,
+    PlayerRatingSerializer,
+    PlayerRatingWriteSerializer,
+    PlayerSummarySerializer,
 )
 from apps.players.services import (
+    block_player,
+    build_player_summary,
     find_or_create_player_profile,
     get_or_create_club_player,
+    get_player_rating,
     last_used_at_subquery,
     last_used_club_player_id_subquery,
+    rate_player,
+    unblock_player,
 )
 
 
@@ -156,13 +170,108 @@ class PlayerProfileViewSet(
 
     permission_classes = (SlotyBasePermission,)
     filter_backends = (DjangoFilterBackend,)
-    http_method_names = ("get", "post", "head", "options")
+    http_method_names = ("get", "post", "put", "delete", "head", "options")
     filterset_class = PlayerProfileFilterSet
 
     def get_serializer_class(self):
         if self.action == "create":
             return PlayerProfileCreateSerializer
+        if self.action == "summary":
+            return PlayerSummarySerializer
+        if self.action == "rating":
+            return PlayerRatingWriteSerializer
+        if self.action in {"block", "unblock"}:
+            return PlayerBlockWriteSerializer
         return PlayerProfileWithVersionsSerializer
+
+    def club_bookings(self):
+        from apps.bookings.models import Booking
+
+        return scoped_queryset(self.access_context, Booking, scope=ResourceScope.COURT)
+
+    def get_club_player_profile(self, *, allow_blocked=False):
+        # 404 unless the player booked or requested here (or is blocked here).
+        profile = get_object_or_404(PlayerProfile, pk=self.kwargs["pk"])
+        if self.club_bookings().filter(club_player__player_profile=profile).exists():
+            return profile
+        if (
+            allow_blocked
+            and ClubPlayerBlock.objects.filter(
+                club=self.access_context.club, player_profile=profile
+            ).exists()
+        ):
+            return profile
+        raise Http404
+
+    @extend_schema(
+        tags=["Players"],
+        responses=PlayerSummarySerializer,
+        description=(
+            "Owner/Admin/Staff. 404 unless the player booked or requested here. "
+            "stats and rating average/count cover all clubs."
+        ),
+    )
+    @action(detail=True, methods=["get"])
+    def summary(self, request, *args, **kwargs):
+        profile = self.get_club_player_profile()
+        data = build_player_summary(
+            club=self.access_context.club,
+            player_profile=profile,
+            club_bookings=self.club_bookings(),
+        )
+        return Response(PlayerSummarySerializer(data).data)
+
+    @extend_schema(
+        tags=["Players"],
+        request=PlayerRatingWriteSerializer,
+        responses=PlayerRatingSerializer,
+        description="Owner/Admin. 403 PLAYER_RATING_NOT_ALLOWED if can_rate is false.",
+    )
+    @action(detail=True, methods=["put"])
+    def rating(self, request, *args, **kwargs):
+        profile = self.get_club_player_profile()
+        serializer = PlayerRatingWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        club = self.access_context.club
+        rate_player(
+            club=club,
+            player_profile=profile,
+            stars=serializer.validated_data["stars"],
+            actor=self.access_context.profile,
+        )
+        rating = get_player_rating(club=club, player_profile=profile)
+        return Response(PlayerRatingSerializer(rating).data)
+
+    @extend_schema(
+        tags=["Players"],
+        request=PlayerBlockWriteSerializer,
+        responses=PlayerBlockStatusSerializer,
+        description="Owner/Admin. Idempotent.",
+    )
+    @action(detail=True, methods=["post"])
+    def block(self, request, *args, **kwargs):
+        profile = self.get_club_player_profile(allow_blocked=True)
+        serializer = PlayerBlockWriteSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        block_player(
+            club=self.access_context.club,
+            player_profile=profile,
+            actor=self.access_context.profile,
+            reason=serializer.validated_data["reason"],
+        )
+        return Response(PlayerBlockStatusSerializer({"is_blocked": True}).data)
+
+    @extend_schema(
+        tags=["Players"],
+        request=None,
+        responses=PlayerBlockStatusSerializer,
+        description="Owner/Admin. Idempotent.",
+    )
+    @action(detail=True, methods=["delete"], url_path="block")
+    def unblock(self, request, *args, **kwargs):
+        profile = self.get_club_player_profile(allow_blocked=True)
+        unblock_player(club=self.access_context.club, player_profile=profile)
+        return Response(PlayerBlockStatusSerializer({"is_blocked": False}).data)
 
     def _club_player_prefetch(self, club):
         return Prefetch(

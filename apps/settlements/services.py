@@ -149,8 +149,15 @@ def preview(
     club,
     collected_by: Optional[Profile] = None,
     court=None,
+    allow_empty=False,
 ) -> dict:
-    calc = calculate(club, collected_by=collected_by, court=court, lock=False)
+    calc = calculate(
+        club,
+        collected_by=collected_by,
+        court=court,
+        lock=False,
+        allow_empty=allow_empty,
+    )
     calc.pop("_candidates", None)
     return calc
 

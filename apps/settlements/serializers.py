@@ -291,21 +291,24 @@ class SettlementPreviewRequestSerializer(serializers.Serializer):
         context = self.context.get("access_context") or self.context.get("club_access")
         target_collector = self.validated_data.get("collected_by")
         court = self.validated_data.get("court")
+        is_self_preview = bool(
+            context.profile
+            and target_collector
+            and target_collector.id == context.profile.id
+        )
+        # Own custody with nothing unsettled is a normal empty state, not a 409.
         data = preview_settlement(
             club=context.club,
             collected_by=target_collector,
             court=court,
+            allow_empty=is_self_preview,
         )
         can_approve = (
             can_approve_collector(context, target_collector.id)
             if target_collector
             else can_manage_settlements(context)
         )
-        data["is_self_preview"] = bool(
-            context.profile
-            and target_collector
-            and target_collector.id == context.profile.id
-        )
+        data["is_self_preview"] = is_self_preview
         data["can_approve"] = can_approve
         data["approval_required"] = not can_approve
         return data
@@ -339,8 +342,8 @@ class SettlementPreviewResponseSerializer(serializers.Serializer):
     is_self_preview = serializers.BooleanField()
     can_approve = serializers.BooleanField()
     approval_required = serializers.BooleanField()
-    period_start = serializers.DateTimeField()
-    period_end = serializers.DateTimeField()
+    period_start = serializers.DateTimeField(allow_null=True)
+    period_end = serializers.DateTimeField(allow_null=True)
     transaction_count = serializers.IntegerField()
     total_amount = serializers.DecimalField(max_digits=10, decimal_places=2)
     net_amount = serializers.DecimalField(max_digits=10, decimal_places=2)
